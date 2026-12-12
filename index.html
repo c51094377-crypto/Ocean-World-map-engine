@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Photorealistic Atmosphere, Volumetric Clouds & Ocean Engine</title>
+  <title>Photorealistic Atmosphere, Volumetric Clouds & Wave-Collision Ocean</title>
   <style>
     * {
       margin: 0;
@@ -14,7 +14,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background-color: #010a14;
+      background-color: #020c18;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       user-select: none;
     }
@@ -27,7 +27,7 @@
       position: fixed;
       bottom: 16px;
       left: 16px;
-      color: rgba(255, 255, 255, 0.82);
+      color: rgba(255, 255, 255, 0.85);
       font-size: 12px;
       pointer-events: none;
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
@@ -44,7 +44,7 @@
 </head>
 <body>
   <div id="ui-overlay">
-    <strong>ATMOSPHERE, VOLUMETRIC CLOUDS & OCEAN ENGINE</strong><br />
+    <strong>ATMOSPHERE, VOLUMETRIC CLOUDS & WAVE-COLLISION OCEAN</strong><br />
     左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム
   </div>
 
@@ -81,9 +81,9 @@
       powerPreference: 'high-performance'
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.1;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -99,17 +99,18 @@
     // 2. パラメータ＆ユニフォーム定義
     // ==========================================
     const params = {
-      sunElevation: 12.0,
+      quality: 'Medium',      // Low / Medium / High
+      sunElevation: 28.0,     // 昼間の明るい青空スタート
       sunAzimuth: 215.0,
-      atmosphereDensity: 1.0, // 大気の厚み（レイリー＆ミー散乱）
-      cloudCoverage: 0.52,    // 雲量（大気中の水蒸気密度）
-      cloudDensity: 1.15,     // 雲の濃さ・厚み
-      cloudSpeed: 1.0,        // 気流（雲の流れる速さ）
-      windSpeed: 1.15,        // 海面の風速
-      waveHeight: 1.0,
-      choppiness: 1.35,
-      foamIntensity: 1.0,
-      waterClarity: 0.75,
+      atmosphereDensity: 1.0,
+      cloudCoverage: 0.52,
+      cloudDensity: 1.1,
+      cloudSpeed: 1.0,
+      windSpeed: 1.15,
+      waveHeight: 1.05,
+      choppiness: 1.45,
+      collisionFoam: 1.25,    // 波同士の衝突・砕波の強さ
+      waterClarity: 0.78,
       godRaysIntensity: 1.0,
       wireframe: false
     };
@@ -121,17 +122,19 @@
       uCloudCoverage: { value: params.cloudCoverage },
       uCloudDensity: { value: params.cloudDensity },
       uCloudSpeed: { value: params.cloudSpeed },
+      uCloudSteps: { value: 24 },
       uWindSpeed: { value: params.windSpeed },
       uWaveHeight: { value: params.waveHeight },
       uChoppiness: { value: params.choppiness },
-      uFoamIntensity: { value: params.foamIntensity },
+      uCollisionFoam: { value: params.collisionFoam },
       uWaterClarity: { value: params.waterClarity },
       uGodRays: { value: params.godRaysIntensity },
       uIsUnderwater: { value: 0.0 },
       uCameraDepth: { value: 0.0 },
-      uDeepColor: { value: new THREE.Color(0x011120) },
-      uShallowColor: { value: new THREE.Color(0x054a5c) },
-      uScatterColor: { value: new THREE.Color(0x128c8c) }
+      uEnvMap: { value: null },
+      uDeepColor: { value: new THREE.Color(0x011324) },
+      uShallowColor: { value: new THREE.Color(0x055568) },
+      uScatterColor: { value: new THREE.Color(0x149e9a) }
     };
 
     function updateSunDirection() {
@@ -142,41 +145,9 @@
     updateSunDirection();
 
     // ==========================================
-    // 3. CPU側での波高サンプリング（カメラ潜水判定用）
-    // ==========================================
-    const waveDefinitions = [
-      { dir: [1.0, 0.25],   steepness: 0.16, wavelength: 85.0, speed: 1.05 },
-      { dir: [0.85, -0.45], steepness: 0.14, wavelength: 54.0, speed: 1.10 },
-      { dir: [0.65, 0.72],  steepness: 0.12, wavelength: 36.0, speed: 1.15 },
-      { dir: [-0.35, 0.92], steepness: 0.10, wavelength: 24.0, speed: 1.20 },
-      { dir: [0.95, 0.10],  steepness: 0.09, wavelength: 16.5, speed: 1.25 },
-      { dir: [0.42, -0.88], steepness: 0.08, wavelength: 11.2, speed: 1.30 }
-    ];
-
-    function getWaveHeightAt(x, z, time) {
-      let y = 0;
-      const t = time * params.windSpeed;
-      const dist = Math.hypot(x, z);
-      const distFade = Math.exp(-dist * 0.0014);
-
-      for (const w of waveDefinitions) {
-        const k = (Math.PI * 2) / w.wavelength;
-        const c = Math.sqrt(9.8 / k) * w.speed;
-        const len = Math.hypot(w.dir[0], w.dir[1]);
-        const dx = w.dir[0] / len;
-        const dz = w.dir[1] / len;
-        const f = k * (dx * x + dz * z - c * t);
-        const a = (w.steepness / k) * params.waveHeight * distFade;
-        y += a * Math.sin(f);
-      }
-      return y;
-    }
-
-    // ==========================================
-    // 4. 共通GLSL関数（物理大気散乱・3Dボリュメトリック雲・水中光学）
+    // 3. 共通GLSL（物理大気散乱・全天3Dボリュメトリック雲・水中光学）
     // ==========================================
     const commonGLSL = /* glsl */ `
-      // 高速3Dハッシュ＆バリューノイズ（3D空間の気流・雲密度用）
       float hash31(vec3 p) {
         p = fract(p * 0.1031);
         p += dot(p, p.yzx + 33.33);
@@ -202,192 +173,174 @@
         float nx01 = mix(n001, n101, f.x);
         float nx11 = mix(n011, n111, f.x);
 
-        float nxy0 = mix(nx00, nx10, f.y);
-        float nxy1 = mix(nx01, nx11, f.y);
-
-        return mix(nxy0, nxy1, f.z);
+        return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
       }
 
-      // 3D FBM（空気中の水蒸気が凝結してできる積雲のフラクタル構造）
+      // 全天に広がる自然な積雲用 3D FBM
       float cloudFbm(vec3 p, int octaves) {
         float val = 0.0;
-        float amp = 0.5;
-        // 気流のせん断（風による傾き）
-        p.x += p.y * 0.25;
-        for (int i = 0; i < 5; i++) {
+        float amp = 0.52;
+        p.x += p.y * 0.18;
+        for (int i = 0; i < 4; i++) {
           if (i >= octaves) break;
           float n = noise3D(p);
-          // 積雲特有のモコモコしたカリフラワー形状（ビルロウノイズ）
           float billow = 1.0 - abs(n * 2.0 - 1.0);
-          val += mix(n, billow, 0.45) * amp;
-          p = p * 2.07 + vec3(13.1, 7.4, 5.2);
+          val += mix(n, billow, 0.42) * amp;
+          p = p * 2.13 + vec3(11.7, 6.3, 4.9);
           amp *= 0.48;
         }
         return val;
       }
 
       // =========================================================
-      // 【物理ベース大気散乱モデル】（空気そのものの光学計算）
-      // レイリー散乱（波長依存の青空・夕焼け）＋ ミー散乱（エアロゾルの光輪）
+      // 【物理ベース大気散乱】（明るい昼の青空 〜 夕焼け 〜 夜空）
       // =========================================================
       vec3 computePhysicalAtmosphere(vec3 rayDir, vec3 sunDir, float atmoDensity) {
         vec3 dir = normalize(vec3(rayDir.x, max(rayDir.y, -0.02), rayDir.z));
-        float cosTheta = dot(dir, sunDir);
-        float mu = clamp(cosTheta, -1.0, 1.0);
+        float mu = clamp(dot(dir, sunDir), -1.0, 1.0);
 
-        // 視線方向の光学的空気質量（地平線ほど大気層が厚くなる）
         float zenithAngle = max(dir.y, 0.0);
-        float opticalDepthView = atmoDensity / (zenithAngle + 0.14 * pow(zenithAngle + 0.08, -0.6));
-        opticalDepthView = min(opticalDepthView, 22.0);
+        // 視線の空気質量
+        float opticalDepthView = atmoDensity / (zenithAngle + 0.18);
+        opticalDepthView = min(opticalDepthView, 14.0);
 
-        // 太陽光の光学的空気質量（大気を通過する間に青い光が散乱し赤みが残る）
+        // 太陽光の空気質量（太陽高度が低いほど青い光が散乱し赤みが残る）
         float sunElev = max(sunDir.y, -0.15);
-        float opticalDepthSun = atmoDensity / (max(sunElev, 0.0) + 0.12);
-        opticalDepthSun = min(opticalDepthSun, 26.0);
+        float opticalDepthSun = atmoDensity / (max(sunElev, 0.0) + 0.14);
+        opticalDepthSun = min(opticalDepthSun, 18.0);
 
-        // 波長別レイリー散乱係数 (R: 680nm, G: 550nm, B: 440nm)
-        vec3 betaRayleigh = vec3(0.058, 0.135, 0.331);
-        // ミー散乱係数（水蒸気・微粒子）
-        vec3 betaMie = vec3(0.022);
+        // レイリー＆ミー散乱係数
+        vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
+        vec3 betaMie = vec3(0.024);
 
-        // 太陽光が大気を通過した後の減衰（透過率）
-        vec3 sunTransmittance = exp(-(betaRayleigh * 1.35 + betaMie * 1.1) * opticalDepthSun);
-        // 視線経路での散乱減衰
-        vec3 viewTransmittance = exp(-(betaRayleigh + betaMie) * opticalDepthView * 0.55);
+        vec3 sunTransmittance = exp(-(betaRayleigh * 1.15 + betaMie * 0.9) * opticalDepthSun);
+        vec3 viewTransmittance = exp(-(betaRayleigh + betaMie) * opticalDepthView * 0.65);
 
-        // レイリー位相関数: 3/(16π) * (1 + cos^2 θ)
+        // レイリー位相関数 & ミー位相関数
         float phaseR = 0.059683 * (1.0 + mu * mu);
-
-        // ミー位相関数（Henyey-Greenstein近似: 前方散乱 g = 0.78）
-        float g = 0.78;
+        float g = 0.76;
         float g2 = g * g;
         float phaseM = 0.079577 * ((1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * mu, 0.001), 1.5));
 
-        // 散乱光の積分
         vec3 rayleighInscatter = betaRayleigh * phaseR * (1.0 - viewTransmittance) / (betaRayleigh + betaMie);
         vec3 mieInscatter = betaMie * phaseM * (1.0 - viewTransmittance) / (betaRayleigh + betaMie);
 
-        // 太陽高度に応じた環境大気散乱（多重散乱近似＋夜空の星明かりベース）
-        float dayAmount = smoothstep(-0.14, 0.18, sunDir.y);
-        vec3 multiScatter = mix(vec3(0.04, 0.08, 0.16), vec3(0.22, 0.38, 0.62), smoothstep(0.0, 0.5, sunDir.y)) * (1.0 - viewTransmittance) * 0.45;
-        vec3 nightSky = mix(vec3(0.008, 0.015, 0.032), vec3(0.02, 0.04, 0.08), pow(1.0 - zenithAngle, 3.0));
+        // 昼間の空の環境散乱（多重散乱による豊かな青空の輝度）
+        float dayFactor = smoothstep(-0.10, 0.22, sunDir.y);
+        float highSunFactor = smoothstep(0.02, 0.45, sunDir.y);
 
-        vec3 sky = (rayleighInscatter * 3.8 + mieInscatter * 1.6) * (sunTransmittance * 2.2 + 0.18) * dayAmount;
-        sky += multiScatter * dayAmount;
-        sky += nightSky;
+        vec3 zenithDayBase = vec3(0.12, 0.38, 0.82);
+        vec3 horizonDayBase = vec3(0.58, 0.80, 0.96);
+        vec3 dayAmbient = mix(horizonDayBase, zenithDayBase, pow(zenithAngle, 0.55)) * highSunFactor * 0.85;
 
-        // 太陽本体（ディスク）の描画（大気減衰を受けた色）
+        // 夕暮れの地平線グロー
+        float sunsetFactor = smoothstep(-0.08, 0.05, sunDir.y) * (1.0 - smoothstep(0.05, 0.35, sunDir.y));
+        vec3 sunsetGlow = vec3(0.95, 0.42, 0.15) * pow(1.0 - zenithAngle, 3.0) * sunsetFactor * (0.45 + 0.55 * max(mu, 0.0));
+
+        // 夜空
+        vec3 nightSky = mix(vec3(0.02, 0.04, 0.08), vec3(0.008, 0.015, 0.032), pow(zenithAngle, 0.6));
+
+        vec3 sky = (rayleighInscatter * 5.2 + mieInscatter * 1.8) * (sunTransmittance * 2.4 + 0.35) * dayFactor;
+        sky += dayAmbient + sunsetGlow + nightSky;
+
+        // 太陽本体（ディスク）
         float sunHeight = smoothstep(-0.04, 0.02, sunDir.y);
         float sunDisc = smoothstep(0.99935, 0.99985, mu);
-        sky += sunTransmittance * sunDisc * 24.0 * sunHeight;
+        sky += sunTransmittance * sunDisc * 22.0 * sunHeight;
 
         return max(sky, vec3(0.0));
       }
 
       // =========================================================
-      // 【大気内の水蒸気から生成する3Dボリュメトリック雲】
+      // 【全天に広がる3Dボリュメトリック雲】
       // =========================================================
       float sampleCloudDensity(vec3 p, float time, float coverage, float densityMult, int octaves) {
-        // 雲層の高度範囲（y = 1100m 〜 2900m）
-        float h = (p.y - 1100.0) / 1800.0;
+        float h = (p.y - 1050.0) / 1650.0;
         if (h <= 0.0 || h >= 1.0) return 0.0;
 
-        // 高度プロファイル：底面は平ら（凝結高度）で上部に向かって丸く立ち上がる積雲形状
-        float heightGradient = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.62, 1.0, h));
+        float heightGradient = smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.60, 1.0, h));
 
-        // 気流による移動
-        vec3 windOffset = vec3(time * 28.0, time * 2.5, time * 14.0);
-        vec3 samplePos = (p + windOffset) * 0.00042;
+        vec3 windOffset = vec3(time * 32.0, time * 1.5, time * 18.0);
+        // 広範囲に雲の塊が分布するようスケール調整
+        vec3 samplePos = (p + windOffset) * 0.00058;
 
-        // 大規模な気象パターン（雲の塊の分布）
-        float macroWeather = noise3D(samplePos * 0.38 + vec3(4.2, 0.0, -2.1));
-        float localCoverage = clamp(coverage + (macroWeather - 0.5) * 0.38, 0.0, 1.0);
+        // 大規模気象場（空全体に複数の雲群を均等に配置）
+        float macro1 = noise3D(samplePos * 0.48 + vec3(2.3, 0.0, 7.1));
+        float macro2 = noise3D(samplePos * 1.05 - vec3(5.4, 0.0, 3.2));
+        float weatherMap = macro1 * 0.65 + macro2 * 0.35;
 
+        float localCoverage = clamp(coverage + (weatherMap - 0.48) * 0.55, 0.0, 1.0);
         float fbm = cloudFbm(samplePos, octaves);
         float baseCloud = fbm * heightGradient;
 
-        // カバレッジ閾値で水蒸気の凝結境界を決定
-        float threshold = 1.0 - localCoverage * 0.78;
-        float d = smoothstep(threshold, threshold + 0.34, baseCloud);
+        float threshold = 1.0 - localCoverage * 0.76;
+        float d = smoothstep(threshold, threshold + 0.30, baseCloud);
 
-        return d * densityMult * 0.0018;
+        return d * densityMult * 0.0022;
       }
 
-      // 太陽方向への光の透過率（雲の自己遮蔽・シルバーライニング計算）
       float computeCloudLightTransmittance(vec3 pos, vec3 sunDir, float time, float coverage, float densityMult) {
         float opticalDepth = 0.0;
-        float stepSize = 180.0;
+        float stepSize = 210.0;
         vec3 p = pos;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
           p += sunDir * stepSize;
-          opticalDepth += sampleCloudDensity(p, time, coverage, densityMult, 3) * stepSize;
-          stepSize *= 1.45;
+          opticalDepth += sampleCloudDensity(p, time, coverage, densityMult, 2) * stepSize;
+          stepSize *= 1.55;
         }
-        // ビール・ランベルトの法則 ＋ パウダー効果（雲の縁の輝度強調）
-        float beer = exp(-opticalDepth * 2.6);
-        float powder = 1.0 - exp(-opticalDepth * 5.2) * 0.65;
-        return beer * max(powder, 0.35);
+        float beer = exp(-opticalDepth * 2.4);
+        float powder = 1.0 - exp(-opticalDepth * 4.8) * 0.55;
+        return beer * max(powder, 0.42);
       }
 
-      // 視線レイマーチングによる大気＋ボリュメトリック雲の統合レンダリング
-      vec3 renderAtmosphereAndClouds(vec3 rayOrigin, vec3 rayDir, vec3 sunDir, float time, float atmoDensity, float coverage, float densityMult, bool highQuality) {
+      vec3 renderAtmosphereAndClouds(vec3 rayOrigin, vec3 rayDir, vec3 sunDir, float time, float atmoDensity, float coverage, float densityMult, int maxSteps) {
         vec3 skyColor = computePhysicalAtmosphere(rayDir, sunDir, atmoDensity);
 
-        // 水平線より下、または雲量がほぼゼロなら大気のみ返す
-        if (rayDir.y <= 0.005 || coverage <= 0.02 || densityMult <= 0.01) {
+        if (rayDir.y <= 0.008 || coverage <= 0.02 || densityMult <= 0.01) {
           return skyColor;
         }
 
-        // 雲層スラブ（y = 1100 〜 2900）との交差距離を計算
-        float cloudBottom = 1100.0;
-        float cloudTop = 2900.0;
+        float cloudBottom = 1050.0;
+        float cloudTop = 2700.0;
         float tStart = max((cloudBottom - rayOrigin.y) / rayDir.y, 0.0);
         float tEnd = (cloudTop - rayOrigin.y) / rayDir.y;
 
-        // 遠すぎる水平線付近の過剰計算を制限
-        float maxDist = highQuality ? 26000.0 : 16000.0;
+        float maxDist = 22000.0;
         if (tStart >= maxDist || tEnd <= tStart) return skyColor;
         tEnd = min(tEnd, maxDist);
 
-        int steps = highQuality ? 36 : 14;
-        float dt = (tEnd - tStart) / float(steps);
-        // バンディング（縞模様）を消すためのブルーノイズ風ジッター
-        float jitter = hash31(vec3(rayDir * 512.0 + time)) * dt;
+        float dt = (tEnd - tStart) / float(maxSteps);
+        float jitter = hash31(vec3(rayDir * 420.0 + time)) * dt;
         float t = tStart + jitter;
 
-        // 太陽光の直接光色と大気環境光色（大気散乱から物理的に算出）
         float sunElev = max(sunDir.y, -0.1);
-        vec3 betaRayleigh = vec3(0.058, 0.135, 0.331);
-        vec3 sunLightColor = exp(-betaRayleigh * 1.4 * (atmoDensity / (max(sunElev, 0.0) + 0.12))) * 2.6 * smoothstep(-0.08, 0.06, sunDir.y);
-        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.75, 0.0), sunDir, atmoDensity) * 0.85;
+        vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
+        vec3 sunLightColor = exp(-betaRayleigh * 1.15 * (atmoDensity / (max(sunElev, 0.0) + 0.14))) * 2.8 * smoothstep(-0.08, 0.08, sunDir.y);
+        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, atmoDensity) * 0.95;
 
-        // Henyey-Greenstein 二重ローブ位相関数（前方銀縁散乱 ＋ 後方散乱）
         float cosTheta = dot(rayDir, sunDir);
-        float g1 = 0.65;
+        float g1 = 0.62;
         float g2 = -0.35;
         float hg1 = (1.0 - g1 * g1) / (4.0 * 3.14159 * pow(max(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 0.001), 1.5));
         float hg2 = (1.0 - g2 * g2) / (4.0 * 3.14159 * pow(max(1.0 + g2 * g2 - 2.0 * g2 * cosTheta, 0.001), 1.5));
-        float phase = mix(hg2, hg1, 0.72) * 3.2;
+        float phase = mix(hg2, hg1, 0.72) * 3.0;
 
         float transmittance = 1.0;
         vec3 scatteredLight = vec3(0.0);
-        int octaves = highQuality ? 5 : 3;
 
         for (int i = 0; i < 36; i++) {
-          if (i >= steps || transmittance < 0.015) break;
+          if (i >= maxSteps || transmittance < 0.02) break;
           vec3 pos = rayOrigin + rayDir * t;
-          float sigma = sampleCloudDensity(pos, time, coverage, densityMult, octaves);
+          float sigma = sampleCloudDensity(pos, time, coverage, densityMult, 4);
 
           if (sigma > 0.000001) {
             float lightTrans = computeCloudLightTransmittance(pos, sunDir, time, coverage, densityMult);
-            // 雲の高度に応じた環境光のグラデーション（上部は空色、底面は海面からの反射と影）
             float heightFrac = clamp((pos.y - cloudBottom) / (cloudTop - cloudBottom), 0.0, 1.0);
-            vec3 ambient = ambientSkyColor * mix(0.42, 1.05, heightFrac);
+            vec3 ambient = ambientSkyColor * mix(0.55, 1.12, heightFrac);
 
             vec3 luminance = ambient + sunLightColor * lightTrans * phase;
             float stepTrans = exp(-sigma * dt);
 
-            // 解析的積分によるステップ内の散乱光加算
             scatteredLight += transmittance * luminance * (1.0 - stepTrans);
             transmittance *= stepTrans;
           }
@@ -395,28 +348,26 @@
         }
 
         vec3 cloudCol = skyColor * transmittance + scatteredLight;
-
-        // 水平線に向かって大気散乱へ自然に溶け込ませる（空気遠近法）
-        float horizonBlend = smoothstep(0.005, 0.16, rayDir.y);
+        float horizonBlend = smoothstep(0.008, 0.18, rayDir.y);
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
-      // 水中の背景色とゴッドレイ（光芒）計算
+      // 水中の背景色とゴッドレイ
       vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
         float depthAtten = exp(-max(depth, 0.0) * (0.045 / max(clarity, 0.2)));
 
         float upFactor = clamp(rayDir.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 abyssColor = vec3(0.004, 0.025, 0.055);
-        vec3 midWaterColor = mix(vec3(0.01, 0.12, 0.22), vec3(0.02, 0.32, 0.42), clarity * 0.75);
-        vec3 zenithWaterColor = mix(vec3(0.04, 0.28, 0.42), vec3(0.10, 0.58, 0.65), clarity * 0.85);
+        vec3 abyssColor = vec3(0.005, 0.03, 0.065);
+        vec3 midWaterColor = mix(vec3(0.015, 0.15, 0.26), vec3(0.03, 0.38, 0.48), clarity * 0.75);
+        vec3 zenithWaterColor = mix(vec3(0.05, 0.34, 0.48), vec3(0.12, 0.65, 0.72), clarity * 0.85);
 
         vec3 waterCol = mix(abyssColor, midWaterColor, smoothstep(0.0, 0.55, upFactor));
         waterCol = mix(waterCol, zenithWaterColor, smoothstep(0.55, 1.0, upFactor));
-        waterCol *= (0.2 + 0.8 * sunVis) * depthAtten;
+        waterCol *= (0.22 + 0.78 * sunVis) * depthAtten;
 
         float sunAlign = max(dot(rayDir, normalize(sunDir + vec3(0.0, 0.35, 0.0))), 0.0);
-        waterCol += vec3(0.12, 0.48, 0.55) * pow(sunAlign, 6.0) * 0.55 * sunVis * depthAtten;
+        waterCol += vec3(0.14, 0.52, 0.60) * pow(sunAlign, 6.0) * 0.55 * sunVis * depthAtten;
 
         if (rayDir.y > -0.2 && godRayPower > 0.01) {
           vec2 rayUv = rayDir.xz / (max(rayDir.y, 0.0) + 0.45);
@@ -426,7 +377,7 @@
           float r3 = sin(angle * 23.0 + time * 0.8);
           float rays = pow(clamp((r1 * 0.4 + r2 * 0.35 + r3 * 0.25) * 0.5 + 0.5, 0.0, 1.0), 3.5);
           float rayMask = smoothstep(-0.15, 0.45, rayDir.y) * smoothstep(0.1, 0.9, sunAlign);
-          waterCol += vec3(0.18, 0.62, 0.68) * rays * rayMask * 0.55 * godRayPower * sunVis * depthAtten;
+          waterCol += vec3(0.20, 0.68, 0.74) * rays * rayMask * 0.55 * godRayPower * sunVis * depthAtten;
         }
 
         return waterCol;
@@ -434,7 +385,60 @@
     `;
 
     // ==========================================
-    // 5. スカイドーム（大気散乱 ＋ ボリュメトリック雲 ＋ 水中天球）
+    // 4. 【超高速化の要】空＆雲の環境キューブマップ生成
+    // ==========================================
+    // 海面反射用に128x128のキューブマップへ空と雲をベイク（毎フレーム1回だけ実行）
+    const envCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter
+    });
+    const envCubeCamera = new THREE.CubeCamera(1, 5000, envCubeRT);
+    const envScene = new THREE.Scene();
+
+    const envSkyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uSunDir: uniforms.uSunDir,
+        uTime: uniforms.uTime,
+        uAtmoDensity: uniforms.uAtmoDensity,
+        uCloudCoverage: uniforms.uCloudCoverage,
+        uCloudDensity: uniforms.uCloudDensity,
+        uCloudSpeed: uniforms.uCloudSpeed
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform float uTime;
+        uniform float uAtmoDensity;
+        uniform float uCloudCoverage;
+        uniform float uCloudDensity;
+        uniform float uCloudSpeed;
+        varying vec3 vDir;
+        ${commonGLSL}
+        void main() {
+          vec3 dir = normalize(vDir);
+          // 環境マップ用は12ステップの高速レイマーチング
+          vec3 col = renderAtmosphereAndClouds(
+            vec3(0.0, 10.0, 0.0), dir, uSunDir, uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 12
+          );
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(2000, 24, 16), envSkyMat));
+    uniforms.uEnvMap.value = envCubeRT.texture;
+
+    // ==========================================
+    // 5. メインのスカイドーム（高精細・大気散乱＋ボリュメトリック雲）
     // ==========================================
     const skyGeo = new THREE.SphereGeometry(3500, 48, 32);
     const skyMat = new THREE.ShaderMaterial({
@@ -447,6 +451,7 @@
         uCloudCoverage: uniforms.uCloudCoverage,
         uCloudDensity: uniforms.uCloudDensity,
         uCloudSpeed: uniforms.uCloudSpeed,
+        uCloudSteps: uniforms.uCloudSteps,
         uIsUnderwater: uniforms.uIsUnderwater,
         uCameraDepth: uniforms.uCameraDepth,
         uWaterClarity: uniforms.uWaterClarity,
@@ -467,6 +472,7 @@
         uniform float uCloudCoverage;
         uniform float uCloudDensity;
         uniform float uCloudSpeed;
+        uniform int uCloudSteps;
         uniform float uIsUnderwater;
         uniform float uCameraDepth;
         uniform float uWaterClarity;
@@ -476,17 +482,15 @@
 
         void main() {
           vec3 dir = normalize(vWorldDir);
-          float cloudTime = uTime * uCloudSpeed;
-
           vec3 skyCol = renderAtmosphereAndClouds(
             cameraPosition,
             dir,
             uSunDir,
-            cloudTime,
+            uTime * uCloudSpeed,
             uAtmoDensity,
             uCloudCoverage,
             uCloudDensity,
-            true // 空本体は高精細レイマーチング
+            uCloudSteps
           );
 
           vec3 uwCol = computeUnderwaterVolume(dir, uSunDir, uCameraDepth, uWaterClarity, uTime, uGodRays);
@@ -499,9 +503,9 @@
     scene.add(skyMesh);
 
     // ==========================================
-    // 6. 高精細オーシャンシェーダー（大気＆雲の映り込み＋水中光学）
+    // 6. 非規則オーシャン＆波の衝突シミュレーションシェーダー
     // ==========================================
-    function createOceanGeometry(size = 2800, segments = 380) {
+    function createOceanGeometry(size = 2600, segments = 320) {
       const geo = new THREE.PlaneGeometry(size, size, segments, segments);
       geo.rotateX(-Math.PI / 2);
 
@@ -518,7 +522,7 @@
       return geo;
     }
 
-    const oceanGeo = createOceanGeometry(2800, 380);
+    let oceanGeo = createOceanGeometry(2600, 320);
 
     const oceanMat = new THREE.ShaderMaterial({
       uniforms: uniforms,
@@ -533,64 +537,111 @@
         varying vec3 vWorldPos;
         varying vec3 vNormal;
         varying float vCrest;
+        varying float vCollision; // 波同士の衝突・圧縮度（ヤコビアン）
         varying float vDist;
 
-        vec3 gerstnerWave(vec2 pos, vec2 dir, float steepness, float wavelength, float speed, float time, inout vec3 tangent, inout vec3 binormal) {
-          float k = 6.28318530718 / wavelength;
-          float c = sqrt(9.8 / k) * speed;
-          vec2 d = normalize(dir);
-          float f = k * (dot(d, pos) - c * time);
-          float a = (steepness / k) * uWaveHeight;
+        // 空間のうねりを非規則に歪めるドメインワープ関数
+        vec2 warpDomain(vec2 p, float t) {
+          float w1 = sin(p.x * 0.017 + p.y * 0.013 + t * 0.25);
+          float w2 = cos(p.x * 0.011 - p.y * 0.019 - t * 0.20);
+          return p + vec2(w1, w2) * 8.5;
+        }
 
-          float distFade = exp(-length(pos) * 0.0014);
-          a *= distFade;
+        // ゲルストナー波 ＋ ヤコビアン行列成分（波の衝突・圧縮計算用）の蓄積
+        void addIrregularWave(
+          vec2 pos,
+          float angle,
+          float steepness,
+          float wavelength,
+          float speedMult,
+          float t,
+          float distFade,
+          inout vec3 offset,
+          inout vec3 tangent,
+          inout vec3 binormal,
+          inout mat2 jacobian
+        ) {
+          vec2 d = vec2(cos(angle), sin(angle));
+          float k = 6.28318530718 / wavelength;
+          float c = sqrt(9.8 / k) * speedMult;
+          // 位相にも空間ゆらぎを与えて規則的な格子縞を破壊
+          float phaseJitter = sin(dot(pos, vec2(-d.y, d.x)) * (k * 0.18) + angle * 3.1) * 1.15;
+          float f = k * (dot(d, pos) - c * t) + phaseJitter;
+
+          float a = (steepness / k) * uWaveHeight * distFade;
+          float chop = uChoppiness;
 
           float cosF = cos(f);
           float sinF = sin(f);
+          float sFade = steepness * distFade;
+
+          offset.x += d.x * (a * cosF) * chop;
+          offset.y += a * sinF;
+          offset.z += d.y * (a * cosF) * chop;
 
           tangent += vec3(
-            -d.x * d.x * (steepness * sinF),
-            d.x * (steepness * cosF),
-            -d.x * d.y * (steepness * sinF)
-          ) * distFade;
+            -d.x * d.x * (sFade * sinF) * chop,
+            d.x * (sFade * cosF),
+            -d.x * d.y * (sFade * sinF) * chop
+          );
 
           binormal += vec3(
-            -d.x * d.y * (steepness * sinF),
-            d.y * (steepness * cosF),
-            -d.y * d.y * (steepness * sinF)
-          ) * distFade;
-
-          return vec3(
-            d.x * (a * cosF) * uChoppiness,
-            a * sinF,
-            d.y * (a * cosF) * uChoppiness
+            -d.x * d.y * (sFade * sinF) * chop,
+            d.y * (sFade * cosF),
+            -d.y * d.y * (sFade * sinF) * chop
           );
+
+          // 水平変位のヤコビアン行列（波同士がぶつかり海面が圧縮されるほど値が小さくなる）
+          float jFactor = sFade * chop * sinF;
+          jacobian[0][0] -= d.x * d.x * jFactor;
+          jacobian[0][1] -= d.x * d.y * jFactor;
+          jacobian[1][0] -= d.y * d.x * jFactor;
+          jacobian[1][1] -= d.y * d.y * jFactor;
         }
 
         void main() {
           vec4 worldBase = modelMatrix * vec4(position, 1.0);
-          vec2 p = worldBase.xz;
+          vec2 rawP = worldBase.xz;
           float t = uTime * uWindSpeed;
+          float distFade = exp(-length(rawP) * 0.0014);
 
+          // 座標をドメインワープして直線的な波列を崩す
+          vec2 p = warpDomain(rawP, t);
+
+          vec3 offset = vec3(0.0);
           vec3 tangent = vec3(1.0, 0.0, 0.0);
           vec3 binormal = vec3(0.0, 0.0, 1.0);
-          vec3 offset = vec3(0.0);
+          mat2 jacobian = mat2(1.0, 0.0, 0.0, 1.0);
 
-          offset += gerstnerWave(p, vec2(1.0, 0.25),   0.16, 85.0, 1.05, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.85, -0.45), 0.14, 54.0, 1.10, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.65, 0.72),  0.12, 36.0, 1.15, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(-0.35, 0.92), 0.10, 24.0, 1.20, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.95, 0.10),  0.09, 16.5, 1.25, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.42, -0.88), 0.08, 11.2, 1.30, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(-0.78, -0.55),0.07, 7.8,  1.35, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.20, 0.98),  0.06, 5.1,  1.40, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(-0.90, 0.35), 0.05, 3.4,  1.45, t, tangent, binormal);
-          offset += gerstnerWave(p, vec2(0.55, 0.60),  0.04, 2.1,  1.50, t, tangent, binormal);
+          // 14層の波を黄金比（約2.39996 rad）ベースの非整数比波長・多方向で合成
+          // 異なる方向から進むうねり同士が交差し、衝突する場を作る
+          float baseAngle = 0.42;
+          float goldenAngle = 2.39996323;
+          float wavelength = 92.0;
+          float steepness = 0.135;
+
+          for (int i = 0; i < 14; i++) {
+            float fi = float(i);
+            float ang = baseAngle + fi * goldenAngle + sin(fi * 1.7) * 0.35;
+            float spd = 0.92 + fract(fi * 0.6180339) * 0.38;
+            addIrregularWave(p, ang, steepness, wavelength, spd, t, distFade, offset, tangent, binormal, jacobian);
+            wavelength *= 0.765; // 非整数比で波長を減衰させ共鳴・周期性を防止
+            steepness *= 0.89;
+          }
+
+          // ヤコビアン行列式 det(J) を計算：波同士が正面衝突・重なり合うと det(J) が急減（折れ畳み・砕波）
+          float detJ = jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
+          // 衝突・圧縮が強い場所（detJ が小さい場所）を 0.0〜1.0 の強度に変換
+          float collisionStrength = clamp(1.0 - detJ, 0.0, 1.8);
+
+          // 衝突して圧縮された波はエネルギーが上方向に逃げて鋭く盛り上がる（スプラッシュ・ピーク現象）
+          offset.y += pow(max(collisionStrength - 0.35, 0.0), 1.6) * 0.95 * uWaveHeight * distFade;
 
           vec3 displacedPos = worldBase.xyz + offset;
           vWorldPos = displacedPos;
           vNormal = normalize(cross(binormal, tangent));
           vCrest = offset.y;
+          vCollision = collisionStrength;
           vDist = length(cameraPosition - displacedPos);
 
           gl_Position = projectionMatrix * viewMatrix * vec4(displacedPos, 1.0);
@@ -600,15 +651,13 @@
         uniform float uTime;
         uniform vec3 uSunDir;
         uniform float uAtmoDensity;
-        uniform float uCloudCoverage;
-        uniform float uCloudDensity;
-        uniform float uCloudSpeed;
         uniform float uWindSpeed;
-        uniform float uFoamIntensity;
+        uniform float uCollisionFoam;
         uniform float uWaterClarity;
         uniform float uGodRays;
         uniform float uIsUnderwater;
         uniform float uCameraDepth;
+        uniform samplerCube uEnvMap;
         uniform vec3 uDeepColor;
         uniform vec3 uShallowColor;
         uniform vec3 uScatterColor;
@@ -616,6 +665,7 @@
         varying vec3 vWorldPos;
         varying vec3 vNormal;
         varying float vCrest;
+        varying float vCollision;
         varying float vDist;
 
         ${commonGLSL}
@@ -637,28 +687,31 @@
           );
         }
 
+        // 回転・スケール比を非整数にした非規則FBMさざ波
         float seaFbm(vec2 p, float t) {
           float sum = 0.0;
           float amp = 0.5;
-          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-          for (int i = 0; i < 5; i++) {
-            float n1 = noise(p + vec2(t * 0.7, -t * 0.5));
-            float n2 = noise(p * 1.15 - vec2(t * 0.4, t * 0.8));
+          mat2 rot = mat2(0.737, -0.675, 0.675, 0.737);
+          for (int i = 0; i < 4; i++) {
+            float n1 = noise(p + vec2(t * 0.65, -t * 0.48));
+            float n2 = noise(p * 1.23 - vec2(t * 0.38, t * 0.72));
             float ridge = 1.0 - abs(n1 - n2);
             sum += ridge * ridge * amp;
-            p = rot * p * 2.12;
+            p = rot * p * 2.19;
             amp *= 0.48;
-            t *= 1.18;
+            t *= 1.15;
           }
           return sum;
         }
 
-        vec3 computeDetailNormal(vec2 uv, float t, float distFade) {
-          float eps = 0.06;
+        vec3 computeDetailNormal(vec2 uv, float t, float distFade, float collisionBoost) {
+          float eps = 0.07;
           float hC = seaFbm(uv, t);
           float hX = seaFbm(uv + vec2(eps, 0.0), t);
           float hZ = seaFbm(uv + vec2(0.0, eps), t);
-          return normalize(vec3((hC - hX) / eps * 0.14 * distFade, 1.0, (hC - hZ) / eps * 0.14 * distFade));
+          // 波同士が衝突している箇所は水面が乱れて細かな波紋が激しく立つ
+          float amp = (0.14 + collisionBoost * 0.14) * distFade;
+          return normalize(vec3((hC - hX) / eps * amp, 1.0, (hC - hZ) / eps * amp));
         }
 
         float causticsPattern(vec2 uv, float t) {
@@ -666,7 +719,7 @@
           vec2 i = p;
           float c = 1.0;
           float inten = 0.005;
-          for (int n = 0; n < 4; n++) {
+          for (int n = 0; n < 3; n++) {
             float time = t * (1.0 - (3.5 / float(n + 1)));
             i = p + vec2(
               cos(time - i.x) + sin(time + i.y),
@@ -677,7 +730,7 @@
               p.y / (cos(i.y + time) / inten)
             ));
           }
-          c /= 4.0;
+          c /= 3.0;
           c = 1.17 - pow(c, 1.4);
           return pow(abs(c), 8.0);
         }
@@ -705,10 +758,9 @@
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 L = normalize(uSunDir);
           float t = uTime * uWindSpeed;
-          float cloudTime = uTime * uCloudSpeed;
 
           float detailFade = exp(-vDist * 0.0065);
-          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.28, t, detailFade);
+          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.26, t, detailFade, clamp(vCollision, 0.0, 1.0));
 
           vec3 N = normalize(vec3(
             vNormal.x + detailN.x,
@@ -716,17 +768,27 @@
             vNormal.z + detailN.z
           ));
 
-          // 白波パターン
-          float foamNoise1 = noise(vWorldPos.xz * 0.85 + vec2(t * 0.4, -t * 0.3));
-          float foamNoise2 = noise(vWorldPos.xz * 3.2 - vec2(t * 0.6, t * 0.5));
-          float foamPattern = foamNoise1 * 0.65 + foamNoise2 * 0.35;
-          float slope = 1.0 - abs(N.y);
-          float crestMask = smoothstep(0.55, 1.85, vCrest + slope * 2.2);
-          float foam = smoothstep(0.48, 0.82, crestMask * foamPattern * 1.45) * uFoamIntensity * detailFade;
+          // =========================================================
+          // 【波同士の衝突・砕波による泡＆飛沫シミュレーション】
+          // =========================================================
+          // 気泡の網目模様（大小の泡テクスチャを合成）
+          vec2 foamUv = vWorldPos.xz;
+          float f1 = noise(foamUv * 0.65 + vec2(t * 0.35, -t * 0.25));
+          float f2 = noise(foamUv * 2.4 - vec2(t * 0.5, t * 0.42));
+          float f3 = noise(foamUv * 7.5 + vec2(t * 0.8, t * 0.6)); // 微細な気泡の粒
+          float bubbleTexture = f1 * 0.45 + f2 * 0.35 + f3 * 0.20;
+
+          // ヤコビアン衝突強度（波同士がぶつかり圧縮された領域）＋波高から砕波を判定
+          float collisionBreak = smoothstep(0.42, 1.15, vCollision + vCrest * 0.28);
+          float foam = smoothstep(0.42, 0.78, collisionBreak * bubbleTexture * 1.55) * uCollisionFoam * detailFade;
+          // 衝突の中心部ではより濃密な白い飛沫になる
+          float coreSplash = smoothstep(0.78, 1.25, vCollision) * smoothstep(0.35, 0.7, f3) * uCollisionFoam * detailFade;
+          foam = clamp(foam + coreSplash * 0.85, 0.0, 0.96);
+
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
 
           // =========================================================
-          // 【裏面描画】水中から見上げたスネルの窓（大気＋雲を屈折透過）
+          // 【裏面描画】水中から見上げたスネルの窓（環境マップを高速参照）
           // =========================================================
           if (!gl_FrontFacing) {
             vec3 downN = -N;
@@ -738,11 +800,9 @@
               surfaceView = uwVolume * 1.15;
             } else {
               refracted.y = abs(refracted.y);
-              vec3 skyThroughWater = renderAtmosphereAndClouds(
-                vWorldPos, refracted, L, cloudTime, uAtmoDensity, uCloudCoverage, uCloudDensity, false
-              );
+              vec3 skyThroughWater = textureCube(uEnvMap, refracted).rgb;
               float windowEdge = pow(max(dot(V, downN), 0.0), 1.6);
-              vec3 tint = mix(vec3(0.15, 0.55, 0.65), vec3(0.45, 0.85, 0.90), uWaterClarity);
+              vec3 tint = mix(vec3(0.18, 0.58, 0.68), vec3(0.48, 0.88, 0.94), uWaterClarity);
               surfaceView = mix(uwVolume * 1.1, skyThroughWater * tint * 1.3, clamp(windowEdge * 1.4, 0.0, 1.0));
             }
 
@@ -750,14 +810,12 @@
             surfaceView = mix(surfaceView, uwFoamCol, clamp(foam * 0.75, 0.0, 0.85));
 
             float uwFog = 1.0 - exp(-vDist * (0.022 / max(uWaterClarity, 0.25)));
-            vec3 finalUwColor = mix(surfaceView, uwVolume, clamp(uwFog, 0.0, 1.0));
-
-            gl_FragColor = vec4(finalUwColor, 1.0);
+            gl_FragColor = vec4(mix(surfaceView, uwVolume, clamp(uwFog, 0.0, 1.0)), 1.0);
             return;
           }
 
           // =========================================================
-          // 【表面描画】大気散乱とボリュメトリック雲を映し出す海面
+          // 【表面描画】環境マップ反射 ＋ 衝突波の透光散乱
           // =========================================================
           float NdotV = max(dot(N, V), 0.0);
           float F0 = 0.02;
@@ -766,39 +824,40 @@
 
           vec3 R = reflect(-V, N);
           R.y = abs(R.y);
-          // 反射レイ方向の大気＋雲を計算（波の揺らぎに応じた軽量レイマーチング）
-          vec3 skyReflection = renderAtmosphereAndClouds(
-            vWorldPos, R, L, cloudTime, uAtmoDensity, uCloudCoverage, uCloudDensity, false
-          );
+          // ★ 重いレイマーチングの代わりにベイク済み大気＋雲キューブマップを高速サンプリング
+          vec3 skyReflection = textureCube(uEnvMap, R).rgb;
 
-          // 頭上の大気光から海中の散乱色を動的に変調
           vec3 zenithAtmo = computePhysicalAtmosphere(vec3(0.0, 0.9, 0.0), L, uAtmoDensity);
-          float ambientBoost = clamp(length(zenithAtmo) * 0.85, 0.12, 1.35);
+          float ambientBoost = clamp(length(zenithAtmo) * 0.85, 0.15, 1.45);
 
-          float waveThickness = clamp((vCrest + 1.5) * 0.35, 0.0, 1.0);
+          // 衝突してせり上がった波ほど薄く太陽光を通し、鮮やかなエメラルドグリーンに透ける
+          float waveThickness = clamp((vCrest + 1.4) * 0.35 + vCollision * 0.35, 0.0, 1.3);
           float backLight = pow(max(dot(V, -L + N * 0.6), 0.0), 3.0);
 
           vec3 waterBody = mix(uDeepColor, uShallowColor, uWaterClarity * 0.65) * ambientBoost;
-          vec3 sss = uScatterColor * (backLight * 0.9 + waveThickness * 0.45) * sunVisibility * (0.4 + uWaterClarity);
+          vec3 sss = uScatterColor * (backLight * 0.95 + waveThickness * 0.45) * sunVisibility * (0.4 + uWaterClarity);
           waterBody += sss;
 
+          // 泡の下の水中には太陽光の乱反射による明るいターコイズ色の「泡の影（エアレーション）」ができる
+          waterBody += vec3(0.08, 0.42, 0.48) * smoothstep(0.3, 0.9, collisionBreak) * sunVisibility * 0.55;
+
           float caustics = causticsPattern(vWorldPos.xz * 0.09 + N.xz * 0.25, t * 0.8);
-          waterBody += vec3(0.18, 0.42, 0.48) * caustics * detailFade * sunVisibility * uWaterClarity * 0.45;
+          waterBody += vec3(0.18, 0.45, 0.52) * caustics * detailFade * sunVisibility * uWaterClarity * 0.45;
 
           vec3 color = mix(waterBody, skyReflection, fresnel);
 
-          // 太陽スペキュラ（大気減衰を通過した太陽光色で反射）
+          // 太陽スペキュラ
           float specBroad = ggxSpecular(N, V, L, 0.14);
-          float specSharp = ggxSpecular(N, V, L, 0.035);
-          vec3 betaRayleigh = vec3(0.058, 0.135, 0.331);
-          vec3 sunSpecCol = exp(-betaRayleigh * 1.4 * (uAtmoDensity / (max(L.y, 0.0) + 0.12))) * 2.2;
-          color += sunSpecCol * (specBroad * 0.25 + specSharp * 1.35) * smoothstep(-0.02, 0.05, L.y);
+          float specSharp = ggxSpecular(N, V, L, 0.032);
+          vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
+          vec3 sunSpecCol = exp(-betaRayleigh * 1.15 * (uAtmoDensity / (max(L.y, 0.0) + 0.14))) * 2.2;
+          color += sunSpecCol * (specBroad * 0.25 + specSharp * 1.4) * smoothstep(-0.02, 0.05, L.y);
 
-          // 白波（大気光＋直射日光で照らす）
-          vec3 foamColor = mix(vec3(0.45, 0.58, 0.72) * ambientBoost, vec3(0.98, 0.99, 1.0), sunVisibility);
-          color = mix(color, foamColor, clamp(foam, 0.0, 0.92));
+          // 砕波・衝突泡の描画
+          vec3 foamColor = mix(vec3(0.55, 0.68, 0.80) * ambientBoost, vec3(0.99, 0.995, 1.0), sunVisibility);
+          color = mix(color, foamColor, foam);
 
-          // 水平線の大気フォグ（物理大気散乱と完全に一致させて境界線を消す）
+          // 水平線の大気フォグ
           float fogFactor = 1.0 - exp(-pow(vDist * 0.00078, 2.0));
           vec3 horizonSky = computePhysicalAtmosphere(normalize(vec3(vWorldPos.x, 0.015, vWorldPos.z)), L, uAtmoDensity);
           color = mix(color, horizonSky, clamp(fogFactor, 0.0, 1.0));
@@ -818,9 +877,9 @@
     scene.add(oceanMesh);
 
     // ==========================================
-    // 7. 水中マリンスノー＆気泡パーティクル
+    // 7. 水中マリンスノーパーティクル
     // ==========================================
-    const particleCount = 1800;
+    const particleCount = 1400;
     const particleGeo = new THREE.BufferGeometry();
     const particlePositions = new Float32Array(particleCount * 3);
     const particlePhases = new Float32Array(particleCount);
@@ -882,23 +941,70 @@
     scene.add(marineSnow);
 
     // ==========================================
-    // 8. リアルタイムパラメータ調整UI (lil-gui)
+    // 8. CPU側 波高サンプリング（潜水判定用）
     // ==========================================
+    function getApproximateWaveHeight(x, z, time) {
+      const t = time * params.windSpeed;
+      const distFade = Math.exp(-Math.hypot(x, z) * 0.0014);
+      const wx = x + Math.sin(x * 0.017 + z * 0.013 + t * 0.25) * 8.5;
+      const wz = z + Math.cos(x * 0.011 - z * 0.019 - t * 0.20) * 8.5;
+
+      let y = 0;
+      let wavelength = 92.0;
+      let steepness = 0.135;
+      for (let i = 0; i < 6; i++) {
+        const ang = 0.42 + i * 2.39996323 + Math.sin(i * 1.7) * 0.35;
+        const dx = Math.cos(ang);
+        const dz = Math.sin(ang);
+        const k = (Math.PI * 2) / wavelength;
+        const c = Math.sqrt(9.8 / k) * (0.92 + ((i * 0.6180339) % 1) * 0.38);
+        const f = k * (dx * wx + dz * wz - c * t);
+        y += (steepness / k) * params.waveHeight * distFade * Math.sin(f);
+        wavelength *= 0.765;
+        steepness *= 0.89;
+      }
+      return y;
+    }
+
+    // ==========================================
+    // 9. UI コントロール（画質プリセット＆物理パラメータ）
+    // ==========================================
+    function applyQualityPreset(level) {
+      if (level === 'Low') {
+        renderer.setPixelRatio(1.0);
+        uniforms.uCloudSteps.value = 14;
+        oceanMesh.geometry.dispose();
+        oceanMesh.geometry = createOceanGeometry(2600, 200);
+      } else if (level === 'Medium') {
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        uniforms.uCloudSteps.value = 24;
+        oceanMesh.geometry.dispose();
+        oceanMesh.geometry = createOceanGeometry(2600, 300);
+      } else {
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.0));
+        uniforms.uCloudSteps.value = 36;
+        oceanMesh.geometry.dispose();
+        oceanMesh.geometry = createOceanGeometry(2600, 400);
+      }
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
     const gui = new GUI({ title: 'World Controls' });
+    gui.add(params, 'quality', ['Low', 'Medium', 'High']).name('画質・軽さ設定').onChange(applyQualityPreset);
 
     const envFolder = gui.addFolder('Atmosphere & Volumetric Clouds');
     envFolder.add(params, 'sunElevation', -3, 75, 0.5).name('太陽高度').onChange(updateSunDirection);
     envFolder.add(params, 'sunAzimuth', 0, 360, 1).name('太陽方位').onChange(updateSunDirection);
-    envFolder.add(params, 'atmosphereDensity', 0.3, 2.2, 0.05).name('大気の厚み（散乱）').onChange(v => uniforms.uAtmoDensity.value = v);
-    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量（水蒸気密度）').onChange(v => uniforms.uCloudCoverage.value = v);
+    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み（散乱）').onChange(v => uniforms.uAtmoDensity.value = v);
+    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量（全天分布）').onChange(v => uniforms.uCloudCoverage.value = v);
     envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ・厚み').onChange(v => uniforms.uCloudDensity.value = v);
     envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流（雲の速さ）').onChange(v => uniforms.uCloudSpeed.value = v);
 
-    const waveFolder = gui.addFolder('Ocean Physics');
+    const waveFolder = gui.addFolder('Ocean & Wave Collision');
     waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('海面の風速').onChange(v => uniforms.uWindSpeed.value = v);
     waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => uniforms.uWaveHeight.value = v);
-    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り具合').onChange(v => uniforms.uChoppiness.value = v);
-    waveFolder.add(params, 'foamIntensity', 0.0, 2.0, 0.05).name('白波（泡）の量').onChange(v => uniforms.uFoamIntensity.value = v);
+    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => uniforms.uChoppiness.value = v);
+    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）量').onChange(v => uniforms.uCollisionFoam.value = v);
     waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => uniforms.uWaterClarity.value = v);
 
     const uwFolder = gui.addFolder('Underwater');
@@ -916,16 +1022,16 @@
     debugFolder.add(params, 'wireframe').name('ワイヤーフレーム表示').onChange(v => oceanMat.wireframe = v);
 
     // ==========================================
-    // 9. リサイズ対応＆アニメーションループ
+    // 10. リサイズ対応＆アニメーションループ
     // ==========================================
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     });
 
     const clock = new THREE.Clock();
+    let frameCount = 0;
 
     function animate() {
       requestAnimationFrame(animate);
@@ -934,7 +1040,13 @@
 
       controls.update();
 
-      const waveYAtCam = getWaveHeightAt(camera.position.x, camera.position.z, elapsed);
+      // 環境マップ（空＆雲の映り込み）は2フレームに1回更新してGPU負荷をさらに半減
+      if (frameCount % 2 === 0) {
+        envCubeCamera.update(renderer, envScene);
+      }
+      frameCount++;
+
+      const waveYAtCam = getApproximateWaveHeight(camera.position.x, camera.position.z, elapsed);
       const depth = waveYAtCam - camera.position.y;
       const isUnderwater = depth > 0.0;
 
