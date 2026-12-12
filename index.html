@@ -125,6 +125,13 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import GUI from 'lil-gui';
 
+    const MIN_WIND_SPEED = 0.2;
+    const FLAG_FLUTTER_START_WIND = 0.5;
+
+    function clampWindSpeed(val) {
+      return Math.max(MIN_WIND_SPEED, Number.isFinite(val) ? val : MIN_WIND_SPEED);
+    }
+
     // ==========================================
     // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン
     // ==========================================
@@ -227,7 +234,7 @@
       params.cloudCoverage = num('cloud', params.cloudCoverage);
       params.cloudDensity = num('cdens', params.cloudDensity);
       params.cloudSpeed = num('cspeed', params.cloudSpeed);
-      params.windSpeed = num('wind', params.windSpeed);
+      params.windSpeed = clampWindSpeed(num('wind', params.windSpeed));
       params.windDirection = num('wdir', params.windDirection);
       params.waveHeight = num('wave', params.waveHeight);
       params.choppiness = num('chop', params.choppiness);
@@ -278,7 +285,7 @@
       p.set('cloud', params.cloudCoverage.toFixed(2));
       p.set('cdens', params.cloudDensity.toFixed(2));
       p.set('cspeed', params.cloudSpeed.toFixed(1));
-      p.set('wind', params.windSpeed.toFixed(2));
+      p.set('wind', clampWindSpeed(params.windSpeed).toFixed(2));
       p.set('wdir', Math.round(params.windDirection));
       p.set('wave', params.waveHeight.toFixed(2));
       p.set('chop', params.choppiness.toFixed(2));
@@ -434,14 +441,15 @@
       update(dt, isUnderwater) {
         if (!this.ctx || !this.isRunning) return;
         const now = this.ctx.currentTime;
+        const effectiveWind = clampWindSpeed(params.windSpeed);
 
-        const waveCycleSpeed = 0.45 + params.windSpeed * 0.38;
+        const waveCycleSpeed = 0.45 + effectiveWind * 0.38;
         this.phase1 += dt * waveCycleSpeed;
         this.phase2 += dt * waveCycleSpeed * 0.67;
 
         const waveSurge = Math.pow(Math.sin(this.phase1) * 0.5 + 0.5, 1.8);
         const secondarySurge = Math.pow(Math.sin(this.phase2) * 0.5 + 0.5, 2.2);
-        const energy = Math.min(params.waveHeight * 0.65 + params.windSpeed * 0.35, 2.0);
+        const energy = Math.min(params.waveHeight * 0.65 + effectiveWind * 0.35, 2.0);
 
         this.swellGain.gain.setTargetAtTime((0.35 + waveSurge * 0.35) * energy, now, 0.1);
         this.surfGain.gain.setTargetAtTime((0.12 + waveSurge * 0.45 + secondarySurge * 0.25) * energy, now, 0.1);
@@ -558,6 +566,8 @@
     const MAX_WAKE_POINTS = 48;
     const wakePointsArray = Array.from({ length: MAX_WAKE_POINTS }, () => new THREE.Vector4(0, 0, -9999, 0));
 
+    params.windSpeed = clampWindSpeed(params.windSpeed);
+
     const uniforms = {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3() },
@@ -595,6 +605,7 @@
     const windDisplayEl = document.getElementById('wind-display');
 
     function updateWindUniforms() {
+      params.windSpeed = clampWindSpeed(params.windSpeed);
       const rad = THREE.MathUtils.degToRad(params.windDirection);
       uniforms.uWindDir.value.set(Math.cos(rad), Math.sin(rad));
       uniforms.uWindSpeed.value = params.windSpeed;
@@ -1327,9 +1338,10 @@
         void main() {
           vec4 worldBase = modelMatrix * vec4(position, 1.0);
           vec2 rawP = worldBase.xz;
-          float calmFactor = smoothstep(0.0, 0.35, uWindSpeed);
-          float roughFactor = clamp((uWaveHeight * 0.65 + uWindSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
-          float t = uTime * uWindSpeed;
+          float effWind = max(uWindSpeed, 0.2);
+          float calmFactor = smoothstep(0.2, 0.55, effWind);
+          float roughFactor = clamp((uWaveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
+          float t = uTime * effWind;
           float distFade = exp(-length(rawP) * 0.0014);
 
           vec2 p = warpDomain(rawP, t);
@@ -1461,8 +1473,9 @@
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 L = normalize(uSunDir);
           vec3 M = normalize(uMoonDir);
-          float calmFactor = smoothstep(0.0, 0.35, uWindSpeed);
-          float t = uTime * uWindSpeed;
+          float effWind = max(uWindSpeed, 0.2);
+          float calmFactor = smoothstep(0.2, 0.55, effWind);
+          float t = uTime * effWind;
 
           float detailFade = exp(-vDist * 0.0065);
           vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.45, t, detailFade, clamp(vCollision, 0.0, 1.0), calmFactor);
@@ -1677,7 +1690,8 @@
         }
       });
 
-      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
+      const effWind = clampWindSpeed(params.windSpeed);
+      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const worldPos = new THREE.Vector3();
 
       for (let i = 0; i < trackedWakeObjects.length; i++) {
@@ -1770,7 +1784,8 @@
 
       shipGroup.userData.voyageStart = performance.now() * 0.001;
       shipGroup.userData.onTick = (t) => {
-        const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
+        const effWind = clampWindSpeed(params.windSpeed);
+        const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
         const angle = (t - shipGroup.userData.voyageStart) * 0.42;
         const rx = 20.0;
         const rz = 14.0;
@@ -1791,10 +1806,11 @@
     function updateFlagMeshes(elapsed) {
       if (registeredFlagMeshes.length === 0) return;
 
-      const wind = Math.max(params.windSpeed, 0.0);
-      // 風速 0 で完全垂れ下がり（droop = 1.0）、風速 1.0 以上でたなびき（droop = 0.0）
-      const droopFactor = THREE.MathUtils.clamp(1.0 - wind / 1.05, 0.0, 1.0);
-      const flutterPower = THREE.MathUtils.clamp(wind / 1.2, 0.0, 2.2);
+      const wind = clampWindSpeed(params.windSpeed);
+      // 風速 0.5 未満は垂れ下がり（droopFactor = 1.0）、0.5 以上で徐々にたなびき始める
+      const flutterRatio = THREE.MathUtils.clamp((wind - FLAG_FLUTTER_START_WIND) / 0.85, 0.0, 1.0);
+      const droopFactor = 1.0 - flutterRatio;
+      const flutterPower = flutterRatio * Math.min(wind / 1.1, 2.0);
 
       const windRad = THREE.MathUtils.degToRad(params.windDirection);
       const localWindDir = new THREE.Vector3(Math.cos(windRad), 0.0, Math.sin(windRad));
@@ -1820,22 +1836,20 @@
           const hangCurve = Math.pow(t, 1.15);
           const bendWeight = t * t;
 
-          // 風による進行波（たなびき）＋無風時のわずかな布の揺らぎ
+          // 風速 0.5 以上で始まる進行波（たなびき）
           const wavePhase = t * 7.5 - elapsed * (2.2 + wind * 5.2) + i * 1.7;
-          const waveAmp = (bendWeight * 0.22 * flutterPower) + (hangCurve * 0.045 * droopFactor);
+          const waveAmp = bendWeight * 0.24 * flutterPower;
           const ripple = Math.sin(wavePhase) * waveAmp;
           const crossRipple = Math.cos(wavePhase * 0.72 + 1.1) * waveAmp * 0.55;
 
           // 垂れ下がり時（IMG_2121.webpのようにポールから真下へ布が沿って垂れる）
           const hangDepth = hangCurve * (span * 0.94) * droopFactor;
-          const foldInward = -hangCurve * (span * 0.86) * droopFactor;
-          const hangSway = Math.sin(elapsed * 1.8 + t * 3.5 + i) * hangCurve * 0.14 * droopFactor;
+          const hangSway = Math.sin(elapsed * 1.6 + t * 3.2 + i) * hangCurve * 0.06 * droopFactor;
 
-          // 風が吹くと風下方向へたなびいて持ち上がる変位
-          const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5) * (1.0 - droopFactor * 0.85);
-          const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * (1.0 - droopFactor);
+          // 風速 0.5 以上で風下方向へたなびいて持ち上がる変位
+          const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5) * flutterRatio;
+          const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * flutterRatio;
 
-          const axisSign = (useXAxis ? (bx >= minCoord + span * 0.5 ? 1 : -1) : (bz >= minCoord + span * 0.5 ? 1 : -1));
           const foldOffset = (useXAxis ? bx : bz) - minCoord;
           const alongFactor = foldOffset / span;
 
@@ -1961,9 +1975,10 @@
     // 12. CPU側 波高サンプリング
     // ==========================================
     function getExactWaveHeight(x, z, time) {
-      const calmFactor = THREE.MathUtils.smoothstep(params.windSpeed, 0.0, 0.35);
-      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
-      const t = time * params.windSpeed;
+      const effWind = clampWindSpeed(params.windSpeed);
+      const calmFactor = THREE.MathUtils.smoothstep(effWind, 0.2, 0.55);
+      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
+      const t = time * effWind;
       const distFade = Math.exp(-Math.hypot(x, z) * 0.0014);
       const wx = x + Math.sin(x * 0.017 + z * 0.013 + t * 0.25) * 8.5;
       const wz = z + Math.cos(x * 0.011 - z * 0.019 - t * 0.20) * 8.5;
@@ -2112,7 +2127,7 @@
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
     const windFolder = gui.addFolder('Wind & Flag Physics');
-    windFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('🍃 風速 (0で垂れ下がる)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
+    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速 (0.2〜 / 0.5からたなびく)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
     windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
     windFolder.add(shareActions, 'spawnFlagModel').name('🚩 「旗」3Dモデルを配置');
     windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
@@ -2137,7 +2152,7 @@
     envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false); });
 
     const waveFolder = gui.addFolder('Ocean & Wave Collision');
-    waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false); });
+    waveFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false); });
     waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false); });
     waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false); });
     waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false); });
