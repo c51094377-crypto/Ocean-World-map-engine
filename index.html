@@ -1182,6 +1182,7 @@
         varying float vCrest;
         varying float vCollision;
         varying float vWakeFoam;
+        varying float vWakeTurbidity;
         varying float vDist;
 
         vec2 warpDomain(vec2 p, float t) {
@@ -1198,6 +1199,7 @@
           float speedMult,
           float t,
           float distFade,
+          float calmFactor,
           inout vec3 offset,
           inout vec3 tangent,
           inout vec3 binormal,
@@ -1206,16 +1208,16 @@
           float windAngleOffset = atan(uWindDir.y, uWindDir.x) - 0.42;
           vec2 d = vec2(cos(angle + windAngleOffset), sin(angle + windAngleOffset));
           float k = 6.28318530718 / wavelength;
-          float c = sqrt(9.8 / k) * speedMult;
+          float c = sqrt(9.8 / k) * speedMult * calmFactor;
           float phaseJitter = sin(dot(pos, vec2(-d.y, d.x)) * (k * 0.18) + angle * 3.1) * 1.15;
           float f = k * (dot(d, pos) - c * t) + phaseJitter;
 
-          float a = (steepness / k) * uWaveHeight * distFade;
-          float chop = uChoppiness;
+          float a = (steepness / k) * uWaveHeight * calmFactor * distFade;
+          float chop = uChoppiness * calmFactor;
 
           float cosF = cos(f);
           float sinF = sin(f);
-          float sFade = steepness * distFade;
+          float sFade = steepness * calmFactor * distFade;
 
           offset.x += d.x * (a * cosF) * chop;
           offset.y += a * sinF;
@@ -1243,21 +1245,27 @@
         void computeShipWake(
           vec2 worldXZ,
           float currentTime,
+          float roughFactor,
           inout vec3 offset,
           inout vec3 tangent,
           inout vec3 binormal,
           inout float wakeFoamOut,
+          inout float wakeTurbidityOut,
           inout float wakeCollisionOut
         ) {
           wakeFoamOut = 0.0;
+          wakeTurbidityOut = 0.0;
           wakeCollisionOut = 0.0;
           if (uWakeCount <= 1 || uWakeStrength <= 0.001) return;
 
-          float maxAge = 18.0 * max(uWakePersistence, 0.1);
+          float roughnessDamping = mix(1.0, 0.36, clamp(roughFactor, 0.0, 1.0));
+          float maxAge = mix(20.0, 6.5, clamp(roughFactor, 0.0, 1.0)) * max(uWakePersistence, 0.15);
+
           float totalDispY = 0.0;
           float gradX = 0.0;
           float gradZ = 0.0;
           float foamAcc = 0.0;
+          float turbAcc = 0.0;
           float colAcc = 0.0;
 
           for (int i = 0; i < ${MAX_WAKE_POINTS}; i++) {
@@ -1266,47 +1274,61 @@
             float age = currentTime - wp.w;
             if (age < 0.0 || age > maxAge) continue;
 
-            float life = 1.0 - (age / maxAge);
-            float spreadRadius = 1.6 + age * 0.78;
+            float life = pow(max(1.0 - (age / maxAge), 0.0), mix(1.15, 2.1, clamp(roughFactor, 0.0, 1.0)));
 
-            vec2 diff = worldXZ - wp.xz;
+            float meanderX = sin(age * 2.1 + float(i) * 0.65) * (0.25 + roughFactor * 1.65);
+            float meanderZ = cos(age * 1.7 + float(i) * 0.52) * (0.25 + roughFactor * 1.65);
+            vec2 center = wp.xz + vec2(meanderX, meanderZ) * (age * 0.22);
+
+            float spreadRadius = 1.35 + age * mix(0.62, 1.15, clamp(roughFactor, 0.0, 1.0));
+
+            vec2 diff = worldXZ - center;
             float dist = length(diff);
-            float maxInfluence = spreadRadius * 3.2;
+            float maxInfluence = spreadRadius * 3.0;
             if (dist > maxInfluence) continue;
 
             float radialFalloff = exp(-(dist * dist) / (2.0 * spreadRadius * spreadRadius));
 
-            float ringPhase = dist * 2.4 - age * 5.2;
-            float kelvinWave = cos(ringPhase) * radialFalloff * life * 0.45 * uWakeStrength;
-            float bowFurrow = -exp(-(dist * dist) / (1.8 * 1.8)) * life * 0.55 * uWakeStrength;
+            float vArmWave = cos(dist * 2.1 - age * 4.6 + sin(float(i) * 1.3) * 0.8);
+            float wakeWaveDisp = vArmWave * radialFalloff * life * 0.28 * uWakeStrength * roughnessDamping;
+            float bowFurrow = -exp(-(dist * dist) / (1.5 * 1.5)) * life * 0.34 * uWakeStrength * roughnessDamping;
 
-            float dY = kelvinWave + bowFurrow;
+            float dY = wakeWaveDisp + bowFurrow;
             totalDispY += dY;
 
             if (dist > 0.001) {
               vec2 dir = diff / dist;
-              float dRing = -sin(ringPhase) * 2.4 * radialFalloff - (dist / (spreadRadius * spreadRadius)) * cos(ringPhase) * radialFalloff * 0.45;
-              float slope = dRing * life * 0.45 * uWakeStrength;
+              float dRing = -sin(dist * 2.1 - age * 4.6) * 2.1 * radialFalloff - (dist / (spreadRadius * spreadRadius)) * vArmWave * radialFalloff * 0.28;
+              float slope = dRing * life * 0.28 * uWakeStrength * roughnessDamping;
               gradX += dir.x * slope;
               gradZ += dir.y * slope;
             }
 
-            float vBand = smoothstep(spreadRadius * 1.55, spreadRadius * 0.35, abs(dist - spreadRadius * 0.65));
-            float wFoam = vBand * life * life * uWakeStrength;
+            float breakNoise = sin(worldXZ.x * 1.7 + age * 3.4) * cos(worldXZ.y * 1.9 - age * 2.7);
+            float gapMask = mix(1.0, smoothstep(-0.35, 0.45, breakNoise + life * 0.4), clamp(roughFactor * 0.85, 0.0, 0.85));
+
+            float vBand = smoothstep(spreadRadius * 1.45, spreadRadius * 0.25, abs(dist - spreadRadius * 0.58));
+            float wFoam = vBand * life * gapMask * uWakeStrength * mix(0.85, 1.45, clamp(roughFactor, 0.0, 1.0));
+            float wTurb = radialFalloff * pow(life, 0.85) * gapMask * uWakeStrength * mix(0.65, 1.35, clamp(roughFactor, 0.0, 1.0));
+
             foamAcc = max(foamAcc, wFoam);
-            colAcc += abs(dY) * 1.6 + wFoam * 0.55;
+            turbAcc = max(turbAcc, wTurb);
+            colAcc += abs(dY) * 1.15 * roughnessDamping + wFoam * 0.35;
           }
 
           offset.y += totalDispY;
           tangent += vec3(0.0, gradX, 0.0);
           binormal += vec3(0.0, gradZ, 0.0);
           wakeFoamOut = clamp(foamAcc, 0.0, 1.0);
-          wakeCollisionOut = clamp(colAcc, 0.0, 1.4);
+          wakeTurbidityOut = clamp(turbAcc, 0.0, 1.0);
+          wakeCollisionOut = clamp(colAcc, 0.0, 1.1);
         }
 
         void main() {
           vec4 worldBase = modelMatrix * vec4(position, 1.0);
           vec2 rawP = worldBase.xz;
+          float calmFactor = smoothstep(0.0, 0.35, uWindSpeed);
+          float roughFactor = clamp((uWaveHeight * 0.65 + uWindSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
           float t = uTime * uWindSpeed;
           float distFade = exp(-length(rawP) * 0.0014);
 
@@ -1326,25 +1348,27 @@
             float fi = float(i);
             float ang = baseAngle + fi * goldenAngle + sin(fi * 1.7) * 0.35;
             float spd = 0.92 + fract(fi * 0.6180339) * 0.38;
-            addIrregularWave(p, ang, steepness, wavelength, spd, t, distFade, offset, tangent, binormal, jacobian);
+            addIrregularWave(p, ang, steepness, wavelength, spd, t, distFade, calmFactor, offset, tangent, binormal, jacobian);
             wavelength *= 0.745;
             steepness *= 0.88;
           }
 
           float detJ = jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-          float collisionStrength = clamp(1.0 - detJ, 0.0, 1.8);
-          offset.y += pow(max(collisionStrength - 0.35, 0.0), 1.6) * 0.95 * uWaveHeight * distFade;
+          float collisionStrength = clamp(1.0 - detJ, 0.0, 1.8) * calmFactor;
+          offset.y += pow(max(collisionStrength - 0.35, 0.0), 1.6) * 0.95 * uWaveHeight * calmFactor * distFade;
 
           float wakeFoamVal = 0.0;
+          float wakeTurbVal = 0.0;
           float wakeColVal = 0.0;
-          computeShipWake(rawP, uTime, offset, tangent, binormal, wakeFoamVal, wakeColVal);
+          computeShipWake(rawP, uTime, roughFactor, offset, tangent, binormal, wakeFoamVal, wakeTurbVal, wakeColVal);
 
           vec3 displacedPos = worldBase.xyz + offset;
           vWorldPos = displacedPos;
           vNormal = normalize(cross(binormal, tangent));
           vCrest = offset.y;
-          vCollision = clamp(collisionStrength + wakeColVal, 0.0, 2.0);
+          vCollision = clamp(collisionStrength + wakeColVal * 0.65, 0.0, 2.0);
           vWakeFoam = wakeFoamVal;
+          vWakeTurbidity = wakeTurbVal;
           vDist = length(cameraPosition - displacedPos);
 
           gl_Position = projectionMatrix * viewMatrix * vec4(displacedPos, 1.0);
@@ -1357,6 +1381,7 @@
         uniform float uMoonPhase;
         uniform float uAtmoDensity;
         uniform float uWindSpeed;
+        uniform float uWaveHeight;
         uniform float uCollisionFoam;
         uniform float uWaterClarity;
         uniform float uGodRays;
@@ -1372,6 +1397,7 @@
         varying float vCrest;
         varying float vCollision;
         varying float vWakeFoam;
+        varying float vWakeTurbidity;
         varying float vDist;
 
         ${commonGLSL}
@@ -1396,12 +1422,12 @@
           return sum;
         }
 
-        vec3 computeDetailNormal(vec2 uv, float t, float distFade, float collisionBoost) {
+        vec3 computeDetailNormal(vec2 uv, float t, float distFade, float collisionBoost, float calmFactor) {
           float eps = 0.14;
           float hC = seaFbm(uv, t);
           float hX = seaFbm(uv + vec2(eps, 0.0), t);
           float hZ = seaFbm(uv + vec2(0.0, eps), t);
-          float amp = (0.14 + collisionBoost * 0.14) * distFade;
+          float amp = (0.14 * calmFactor + collisionBoost * 0.14) * distFade;
           return normalize(vec3((hC - hX) / eps * amp, 1.0, (hC - hZ) / eps * amp));
         }
 
@@ -1435,10 +1461,11 @@
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 L = normalize(uSunDir);
           vec3 M = normalize(uMoonDir);
+          float calmFactor = smoothstep(0.0, 0.35, uWindSpeed);
           float t = uTime * uWindSpeed;
 
           float detailFade = exp(-vDist * 0.0065);
-          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.45, t, detailFade, clamp(vCollision, 0.0, 1.0));
+          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.45, t, detailFade, clamp(vCollision, 0.0, 1.0), calmFactor);
 
           vec3 N = normalize(vec3(
             vNormal.x + detailN.x,
@@ -1447,16 +1474,20 @@
           ));
 
           vec2 foamUv = vWorldPos.xz;
-          float f1 = fastNoise2D(foamUv * 1.2 + vec2(t * 0.65, -t * 0.45));
-          float f2 = fastNoise2D(foamUv * 4.5 - vec2(t * 0.9, t * 0.82));
-          float f3 = fastNoise2D(foamUv * 14.0 + vec2(t * 1.4, t * 1.1));
-          float bubbleTexture = f1 * 0.45 + f2 * 0.35 + f3 * 0.20;
+          float f1 = fastNoise2D(foamUv * 1.2 + vec2(uTime * 0.45, -uTime * 0.32));
+          float f2 = fastNoise2D(foamUv * 4.8 - vec2(uTime * 0.72, uTime * 0.64));
+          float f3 = fastNoise2D(foamUv * 16.5 + vec2(uTime * 1.15, uTime * 0.92));
+          float bubbleTexture = f1 * 0.35 + f2 * 0.35 + f3 * 0.30;
 
           float collisionBreak = smoothstep(0.42, 1.15, vCollision + vCrest * 0.28);
-          float foam = smoothstep(0.42, 0.78, collisionBreak * bubbleTexture * 1.55) * uCollisionFoam * detailFade;
-          float coreSplash = smoothstep(0.78, 1.25, vCollision) * smoothstep(0.35, 0.7, f3) * uCollisionFoam * detailFade;
-          float wakeTrailFoam = smoothstep(0.28, 0.78, vWakeFoam * (0.45 + bubbleTexture * 1.1)) * detailFade;
-          foam = clamp(max(foam + coreSplash * 0.85, wakeTrailFoam * 0.92), 0.0, 0.98);
+          float foam = smoothstep(0.42, 0.78, collisionBreak * bubbleTexture * 1.55) * uCollisionFoam * calmFactor * detailFade;
+          float coreSplash = smoothstep(0.78, 1.25, vCollision) * smoothstep(0.35, 0.7, f3) * uCollisionFoam * calmFactor * detailFade;
+
+          float wakeBubbleCluster = smoothstep(0.22, 0.72, vWakeFoam * (0.55 + bubbleTexture * 1.15)) * detailFade;
+          float wakeMicroBubbles = smoothstep(0.32, 0.85, vWakeTurbidity * (0.4 + f2 * 0.65 + f3 * 0.45)) * detailFade;
+          float wakeCombinedFoam = clamp(wakeBubbleCluster * 0.88 + wakeMicroBubbles * 0.55, 0.0, 0.96);
+
+          foam = clamp(max(foam + coreSplash * 0.85, wakeCombinedFoam), 0.0, 0.98);
 
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
           float moonVisibility = smoothstep(-0.05, 0.25, M.y) * (1.0 - sunVisibility);
@@ -1504,6 +1535,9 @@
           float backLight = pow(max(dot(V, -L + N * 0.6), 0.0), 3.0);
 
           vec3 waterBody = mix(uDeepColor, uShallowColor, uWaterClarity * 0.65) * ambientBoost;
+          vec3 wakeTurbidTint = mix(vec3(0.14, 0.34, 0.42), vec3(0.76, 0.88, 0.93), clamp(wakeMicroBubbles * 1.1, 0.0, 1.0));
+          waterBody = mix(waterBody, wakeTurbidTint * max(ambientBoost, 0.35), clamp(vWakeTurbidity * 0.78, 0.0, 0.82));
+
           waterBody += uScatterColor * (backLight * 0.95 + waveThickness * 0.45) * sunVisibility * (0.4 + uWaterClarity);
           waterBody += vec3(0.08, 0.42, 0.48) * smoothstep(0.3, 0.9, collisionBreak) * sunVisibility * 0.55;
 
@@ -1526,10 +1560,16 @@
           color += moonSpecCol * (moonSpecBroad * 0.22 + moonSpecSharp * 1.1) * moonVisibility;
 
           vec3 foamColor = mix(
-            vec3(0.16, 0.24, 0.36) * (0.4 + 0.6 * moonVisibility),
-            vec3(0.99, 0.995, 1.0),
+            vec3(0.18, 0.27, 0.40) * (0.45 + 0.55 * moonVisibility),
+            vec3(0.99, 0.996, 1.0),
             sunVisibility
           );
+          vec3 denseWakeWhite = mix(
+            vec3(0.22, 0.32, 0.46) * (0.5 + 0.5 * moonVisibility),
+            vec3(0.97, 0.99, 1.0),
+            sunVisibility
+          );
+          color = mix(color, denseWakeWhite, clamp(wakeCombinedFoam * 0.88, 0.0, 0.92));
           color = mix(color, foamColor, foam);
 
           float fogFactor = 1.0 - exp(-pow(vDist * 0.00078, 2.0));
@@ -1637,20 +1677,27 @@
         }
       });
 
+      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const worldPos = new THREE.Vector3();
+
       for (let i = 0; i < trackedWakeObjects.length; i++) {
         const boat = trackedWakeObjects[i];
         boat.getWorldPosition(worldPos);
         const waveY = getExactWaveHeight(worldPos.x, worldPos.z, elapsed);
         const draft = boat.userData?.draftOffset ?? 0.35;
         boat.position.y = waveY + draft;
+        if (roughFactor > 0.05) {
+          boat.rotation.z = Math.sin(elapsed * 2.6 + i) * 0.09 * roughFactor;
+          boat.rotation.x = Math.cos(elapsed * 2.1 + i * 1.4) * 0.06 * roughFactor;
+        }
         boat.updateMatrixWorld(true);
 
         if (elapsed - lastWakeSampleTime >= 0.14) {
           const prev = wakeSamples[wakeSamples.length - 1];
           const movedDist = prev ? Math.hypot(worldPos.x - prev.x, worldPos.z - prev.z) : 999;
           if (movedDist > 0.35) {
-            wakeSamples.push({ x: worldPos.x, z: worldPos.z, t: elapsed });
+            const sway = roughFactor * Math.sin(elapsed * 2.4) * 0.85;
+            wakeSamples.push({ x: worldPos.x + sway, z: worldPos.z - sway * 0.6, t: elapsed });
             if (wakeSamples.length > MAX_WAKE_POINTS) {
               wakeSamples.shift();
             }
@@ -1659,7 +1706,7 @@
         }
       }
 
-      const maxAge = 18.0 * Math.max(params.wakePersistence, 0.1);
+      const maxAge = THREE.MathUtils.lerp(20.0, 6.5, roughFactor) * Math.max(params.wakePersistence, 0.15);
       while (wakeSamples.length > 0 && elapsed - wakeSamples[0].t > maxAge) {
         wakeSamples.shift();
       }
@@ -1723,16 +1770,18 @@
 
       shipGroup.userData.voyageStart = performance.now() * 0.001;
       shipGroup.userData.onTick = (t) => {
+        const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
         const angle = (t - shipGroup.userData.voyageStart) * 0.42;
         const rx = 20.0;
         const rz = 14.0;
-        const nx = Math.sin(angle) * rx;
+        const buffetingYaw = Math.sin(t * 2.2) * 0.18 * roughFactor;
+        const nx = Math.sin(angle) * rx + Math.sin(t * 1.9) * 1.4 * roughFactor;
         const nz = Math.sin(angle * 2.0) * (rz * 0.5) + 4.0;
         const dx = Math.cos(angle) * rx;
         const dz = Math.cos(angle * 2.0) * rz;
         shipGroup.position.x = nx;
         shipGroup.position.z = nz;
-        shipGroup.rotation.y = Math.atan2(dx, dz);
+        shipGroup.rotation.y = Math.atan2(dx, dz) + buffetingYaw;
       };
 
       window.add3DModelToScene(shipGroup);
@@ -1744,7 +1793,7 @@
 
       const wind = Math.max(params.windSpeed, 0.0);
       // 風速 0 で完全垂れ下がり（droop = 1.0）、風速 1.0 以上でたなびき（droop = 0.0）
-      const droopFactor = THREE.MathUtils.clamp(1.0 - wind / 1.15, 0.0, 1.0);
+      const droopFactor = THREE.MathUtils.clamp(1.0 - wind / 1.05, 0.0, 1.0);
       const flutterPower = THREE.MathUtils.clamp(wind / 1.2, 0.0, 2.2);
 
       const windRad = THREE.MathUtils.degToRad(params.windDirection);
@@ -1766,25 +1815,41 @@
           const bz = basePositions[idx + 2];
 
           const coord = useXAxis ? bx : bz;
-          // 0.0 = 根元（固定）、1.0 = 先端（自由端）
+          // 0.0 = ポール根元（固定）、1.0 = 旗の先端
           const t = THREE.MathUtils.clamp((coord - minCoord) / span, 0.0, 1.0);
+          const hangCurve = Math.pow(t, 1.15);
           const bendWeight = t * t;
 
-          // 風による進行波（たなびき）
-          const wavePhase = t * 7.5 - elapsed * (4.5 + wind * 5.2) + i * 1.7;
-          const waveAmp = bendWeight * 0.22 * flutterPower;
+          // 風による進行波（たなびき）＋無風時のわずかな布の揺らぎ
+          const wavePhase = t * 7.5 - elapsed * (2.2 + wind * 5.2) + i * 1.7;
+          const waveAmp = (bendWeight * 0.22 * flutterPower) + (hangCurve * 0.045 * droopFactor);
           const ripple = Math.sin(wavePhase) * waveAmp;
           const crossRipple = Math.cos(wavePhase * 0.72 + 1.1) * waveAmp * 0.55;
 
-          // 風がなくなると重力で真下に垂れ下がる変位
-          const gravityDroop = -bendWeight * (span * 0.85) * droopFactor;
+          // 垂れ下がり時（IMG_2121.webpのようにポールから真下へ布が沿って垂れる）
+          const hangDepth = hangCurve * (span * 0.94) * droopFactor;
+          const foldInward = -hangCurve * (span * 0.86) * droopFactor;
+          const hangSway = Math.sin(elapsed * 1.8 + t * 3.5 + i) * hangCurve * 0.14 * droopFactor;
+
           // 風が吹くと風下方向へたなびいて持ち上がる変位
-          const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5);
+          const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5) * (1.0 - droopFactor * 0.85);
           const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * (1.0 - droopFactor);
 
-          arr[idx] = bx + localWind.x * (windPush + ripple * 0.35) - localWind.z * crossRipple;
-          arr[idx + 1] = by + gravityDroop + windLift + ripple * 0.65;
-          arr[idx + 2] = bz + localWind.z * (windPush + ripple * 0.35) + localWind.x * crossRipple;
+          const axisSign = (useXAxis ? (bx >= minCoord + span * 0.5 ? 1 : -1) : (bz >= minCoord + span * 0.5 ? 1 : -1));
+          const foldOffset = (useXAxis ? bx : bz) - minCoord;
+          const alongFactor = foldOffset / span;
+
+          const dxWind = localWind.x * (windPush + ripple * 0.35) - localWind.z * crossRipple;
+          const dzWind = localWind.z * (windPush + ripple * 0.35) + localWind.x * crossRipple;
+
+          if (useXAxis) {
+            arr[idx] = bx - alongFactor * (span * 0.92) * droopFactor + dxWind + hangSway * 0.35;
+            arr[idx + 2] = bz + dzWind + hangSway;
+          } else {
+            arr[idx] = bx + dxWind + hangSway;
+            arr[idx + 2] = bz - alongFactor * (span * 0.92) * droopFactor + dzWind + hangSway * 0.35;
+          }
+          arr[idx + 1] = by - hangDepth + windLift + ripple * 0.65;
         }
 
         posAttr.needsUpdate = true;
@@ -1896,6 +1961,8 @@
     // 12. CPU側 波高サンプリング
     // ==========================================
     function getExactWaveHeight(x, z, time) {
+      const calmFactor = THREE.MathUtils.smoothstep(params.windSpeed, 0.0, 0.35);
+      const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + params.windSpeed * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const t = time * params.windSpeed;
       const distFade = Math.exp(-Math.hypot(x, z) * 0.0014);
       const wx = x + Math.sin(x * 0.017 + z * 0.013 + t * 0.25) * 8.5;
@@ -1910,27 +1977,28 @@
         const dx = Math.cos(ang);
         const dz = Math.sin(ang);
         const k = (Math.PI * 2) / wavelength;
-        const c = Math.sqrt(9.8 / k) * (0.92 + ((i * 0.6180339) % 1) * 0.38);
+        const c = Math.sqrt(9.8 / k) * (0.92 + ((i * 0.6180339) % 1) * 0.38) * calmFactor;
         const phaseJitter = Math.sin((-dz * wx + dx * wz) * (k * 0.18) + ang * 3.1) * 1.15;
         const f = k * (dx * wx + dz * wz - c * t) + phaseJitter;
-        y += (steepness / k) * params.waveHeight * distFade * Math.sin(f);
+        y += (steepness / k) * params.waveHeight * calmFactor * distFade * Math.sin(f);
         wavelength *= 0.745;
         steepness *= 0.88;
       }
 
       if (params.wakeStrength > 0.001 && wakeSamples.length > 1) {
-        const maxAge = 18.0 * Math.max(params.wakePersistence, 0.1);
+        const roughnessDamping = THREE.MathUtils.lerp(1.0, 0.36, roughFactor);
+        const maxAge = THREE.MathUtils.lerp(20.0, 6.5, roughFactor) * Math.max(params.wakePersistence, 0.15);
         for (let i = 0; i < wakeSamples.length; i++) {
           const wp = wakeSamples[i];
           const age = time - wp.t;
           if (age < 0 || age > maxAge) continue;
-          const life = 1.0 - age / maxAge;
-          const spreadRadius = 1.6 + age * 0.78;
+          const life = Math.pow(Math.max(1.0 - age / maxAge, 0.0), THREE.MathUtils.lerp(1.15, 2.1, roughFactor));
+          const spreadRadius = 1.35 + age * THREE.MathUtils.lerp(0.62, 1.15, roughFactor);
           const dist = Math.hypot(x - wp.x, z - wp.z);
-          if (dist > spreadRadius * 3.2) continue;
+          if (dist > spreadRadius * 3.0) continue;
           const radialFalloff = Math.exp(-(dist * dist) / (2.0 * spreadRadius * spreadRadius));
-          const ringPhase = dist * 2.4 - age * 5.2;
-          y += (Math.cos(ringPhase) * radialFalloff * 0.45 - Math.exp(-(dist * dist) / 3.24) * 0.55) * life * params.wakeStrength;
+          const ringPhase = dist * 2.1 - age * 4.6;
+          y += (Math.cos(ringPhase) * radialFalloff * 0.28 - Math.exp(-(dist * dist) / 2.25) * 0.34) * life * params.wakeStrength * roughnessDamping;
         }
       }
 
