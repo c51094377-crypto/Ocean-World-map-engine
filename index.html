@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>WebGL Ocean & Atmosphere Engine</title>
+  <title>Photorealistic Ocean, Volumetric Clouds & Audio Engine</title>
   <style>
     * {
       margin: 0;
@@ -35,6 +35,26 @@
       line-height: 1.5;
       transition: opacity 0.25s ease;
     }
+    #audio-badge {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      padding: 8px 14px;
+      background: rgba(10, 18, 30, 0.72);
+      color: #fff;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      z-index: 100;
+      transition: all 0.25s ease;
+    }
+    #audio-badge.active {
+      border-color: rgba(52, 211, 153, 0.65);
+      background: rgba(6, 45, 38, 0.78);
+    }
     #show-ui-btn {
       position: fixed;
       top: 14px;
@@ -55,7 +75,7 @@
       top: 20px;
       left: 50%;
       transform: translateX(-50%) translateY(-20px);
-      background: rgba(14, 165, 233, 0.9);
+      background: rgba(14, 165, 233, 0.92);
       color: #fff;
       padding: 8px 18px;
       border-radius: 20px;
@@ -82,8 +102,9 @@
   </style>
 </head>
 <body>
+  <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>WEBGL OCEAN & ATMOSPHERE ENGINE</strong> <span id="fps-counter"></span><br />
+    <strong>PHOTOREALISTIC OCEAN, CLOUDS & AUDIO ENGINE</strong> <span id="fps-counter"></span><br />
     左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム
   </div>
   <button id="show-ui-btn">UIを表示</button>
@@ -105,7 +126,7 @@
     import GUI from 'lil-gui';
 
     // ==========================================
-    // 1. URLパラメータ解析（URL駆動エンジンの核）
+    // 1. URLパラメータ解析（URL駆動エンジン）
     // ==========================================
     const urlParams = new URLSearchParams(window.location.search);
 
@@ -117,28 +138,28 @@
     const params = {
       preset: 'Custom',
       quality: urlParams.get('q') || 'Auto',
+      soundVolume: getParamFloat('vol', 0.70),
       sunElevation: getParamFloat('sun', 24.0),
       sunAzimuth: getParamFloat('az', 215.0),
       atmosphereDensity: getParamFloat('atmo', 1.0),
-      cloudCoverage: getParamFloat('cloud', 0.52),
-      cloudDensity: getParamFloat('cdens', 1.1),
+      cloudCoverage: getParamFloat('cloud', 0.50),
+      cloudDensity: getParamFloat('cdens', 1.2),
       cloudSpeed: getParamFloat('cspeed', 1.0),
       windSpeed: getParamFloat('wind', 1.15),
       waveHeight: getParamFloat('wave', 1.0),
       choppiness: getParamFloat('chop', 1.4),
       collisionFoam: getParamFloat('foam', 1.2),
       waterClarity: getParamFloat('clarity', 0.78),
-      godRaysIntensity: getParamFloat('rays', 1.0),
-      wireframe: false
+      godRaysIntensity: getParamFloat('rays', 1.0)
     };
 
-    // 現在のパラメータ＆カメラ位置をURLへリアルタイム同期
     let urlSyncTimer = null;
     function syncStateToURL() {
       clearTimeout(urlSyncTimer);
       urlSyncTimer = setTimeout(() => {
         const p = new URLSearchParams();
         p.set('q', params.quality);
+        p.set('vol', params.soundVolume.toFixed(2));
         p.set('sun', params.sunElevation.toFixed(1));
         p.set('az', Math.round(params.sunAzimuth));
         p.set('atmo', params.atmosphereDensity.toFixed(2));
@@ -151,7 +172,6 @@
         p.set('foam', params.collisionFoam.toFixed(2));
         p.set('clarity', params.waterClarity.toFixed(2));
         p.set('rays', params.godRaysIntensity.toFixed(2));
-        // カメラ座標も保存
         p.set('cx', camera.position.x.toFixed(1));
         p.set('cy', camera.position.y.toFixed(1));
         p.set('cz', camera.position.z.toFixed(1));
@@ -159,13 +179,162 @@
         p.set('ty', controls.target.y.toFixed(1));
         p.set('tz', controls.target.z.toFixed(1));
 
-        const newUrl = `${window.location.pathname}?${p.toString()}`;
-        window.history.replaceState(null, '', newUrl);
+        window.history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
       }, 200);
     }
 
     // ==========================================
-    // 2. シーン・カメラ・レンダラー初期化
+    // 2. Web Audio API リアルタイム物理海洋音響シンセサイザー
+    // ==========================================
+    class ProceduralOceanAudio {
+      constructor() {
+        this.ctx = null;
+        this.isRunning = false;
+        this.masterGain = null;
+        this.underwaterFilter = null;
+        this.swellGain = null;
+        this.surfGain = null;
+        this.surfFilter = null;
+        this.foamGain = null;
+        this.phase1 = 0;
+        this.phase2 = 2.1;
+      }
+
+      init() {
+        if (this.ctx) return;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioCtx();
+
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 0.0;
+
+        this.underwaterFilter = this.ctx.createBiquadFilter();
+        this.underwaterFilter.type = 'lowpass';
+        this.underwaterFilter.frequency.value = 18000;
+        this.underwaterFilter.Q.value = 0.7;
+
+        this.underwaterFilter.connect(this.masterGain);
+        this.masterGain.connect(this.ctx.destination);
+
+        const sampleRate = this.ctx.sampleRate;
+        const length = sampleRate * 10;
+        const pinkBuffer = this.ctx.createBuffer(2, length, sampleRate);
+        const brownBuffer = this.ctx.createBuffer(2, length, sampleRate);
+
+        for (let ch = 0; ch < 2; ch++) {
+          const pink = pinkBuffer.getChannelData(ch);
+          const brown = brownBuffer.getChannelData(ch);
+          let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+          let lastOut = 0.0;
+
+          for (let i = 0; i < length; i++) {
+            const white = Math.random() * 2 - 1;
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            pink[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
+            b6 = white * 0.115926;
+
+            lastOut = (lastOut + (0.02 * white)) / 1.02;
+            brown[i] = lastOut * 2.8;
+          }
+        }
+
+        // 1. 深海の重厚なうねり（低音）
+        const swellSrc = this.ctx.createBufferSource();
+        swellSrc.buffer = brownBuffer;
+        swellSrc.loop = true;
+        const swellFilter = this.ctx.createBiquadFilter();
+        swellFilter.type = 'lowpass';
+        swellFilter.frequency.value = 175;
+        this.swellGain = this.ctx.createGain();
+        this.swellGain.gain.value = 0.55;
+        swellSrc.connect(swellFilter);
+        swellFilter.connect(this.swellGain);
+        this.swellGain.connect(this.underwaterFilter);
+        swellSrc.start();
+
+        // 2. 押し寄せる大きな波のうねり音（中音域バンドパス）
+        const surfSrc = this.ctx.createBufferSource();
+        surfSrc.buffer = pinkBuffer;
+        surfSrc.loop = true;
+        this.surfFilter = this.ctx.createBiquadFilter();
+        this.surfFilter.type = 'bandpass';
+        this.surfFilter.frequency.value = 420;
+        this.surfFilter.Q.value = 0.65;
+        this.surfGain = this.ctx.createGain();
+        this.surfGain.gain.value = 0.35;
+        surfSrc.connect(this.surfFilter);
+        this.surfFilter.connect(this.surfGain);
+        this.surfGain.connect(this.underwaterFilter);
+        surfSrc.start();
+
+        // 3. 砕波・泡が弾けるシズル音（高音域ハイパス）
+        const foamSrc = this.ctx.createBufferSource();
+        foamSrc.buffer = pinkBuffer;
+        foamSrc.loop = true;
+        const foamFilter = this.ctx.createBiquadFilter();
+        foamFilter.type = 'highpass';
+        foamFilter.frequency.value = 1600;
+        this.foamGain = this.ctx.createGain();
+        this.foamGain.gain.value = 0.15;
+        foamSrc.connect(foamFilter);
+        foamFilter.connect(this.foamGain);
+        this.foamGain.connect(this.underwaterFilter);
+        foamSrc.start();
+      }
+
+      toggle() {
+        this.init();
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+        this.isRunning = !this.isRunning;
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.setTargetAtTime(this.isRunning ? params.soundVolume : 0.0, now, 0.25);
+        return this.isRunning;
+      }
+
+      update(dt, isUnderwater) {
+        if (!this.ctx || !this.isRunning) return;
+        const now = this.ctx.currentTime;
+
+        // 波の周期に合わせた自然な潮騒の満ち引き（LFO）
+        const waveCycleSpeed = 0.45 + params.windSpeed * 0.38;
+        this.phase1 += dt * waveCycleSpeed;
+        this.phase2 += dt * waveCycleSpeed * 0.67;
+
+        const waveSurge = Math.pow(Math.sin(this.phase1) * 0.5 + 0.5, 1.8);
+        const secondarySurge = Math.pow(Math.sin(this.phase2) * 0.5 + 0.5, 2.2);
+        const energy = Math.min(params.waveHeight * 0.65 + params.windSpeed * 0.35, 2.0);
+
+        this.swellGain.gain.setTargetAtTime((0.35 + waveSurge * 0.35) * energy, now, 0.1);
+        this.surfGain.gain.setTargetAtTime((0.12 + waveSurge * 0.45 + secondarySurge * 0.25) * energy, now, 0.1);
+        this.surfFilter.frequency.setTargetAtTime(280 + waveSurge * 460 * energy, now, 0.1);
+
+        const foamLevel = (0.04 + Math.pow(waveSurge, 2.5) * 0.32) * params.collisionFoam * energy;
+        this.foamGain.gain.setTargetAtTime(foamLevel, now, 0.08);
+
+        // 水中に潜った瞬間にフィルター周波数を下げて水中のこもった音へ切り替え
+        const targetCutoff = isUnderwater ? 260 : 16000;
+        this.underwaterFilter.frequency.setTargetAtTime(targetCutoff, now, 0.12);
+        this.masterGain.gain.setTargetAtTime(params.soundVolume, now, 0.15);
+      }
+    }
+
+    const oceanAudio = new ProceduralOceanAudio();
+    const audioBadge = document.getElementById('audio-badge');
+    audioBadge.addEventListener('click', () => {
+      const on = oceanAudio.toggle();
+      audioBadge.textContent = on ? '🔊 波の音 ON' : '🔇 タップして波の音 ON';
+      audioBadge.classList.toggle('active', on);
+    });
+
+    // ==========================================
+    // 3. シーン・カメラ・レンダラー初期化
     // ==========================================
     const scene = new THREE.Scene();
 
@@ -182,7 +351,7 @@
     );
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: false, // 海洋＆雲シェーダーは高周波なためMSAAオフで大幅高速化
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
       depth: true
@@ -208,10 +377,9 @@
     controls.addEventListener('change', syncStateToURL);
 
     // ==========================================
-    // 3. GPUハードウェア補間用 3Dノイズボリュームテクスチャ生成
+    // 4. 滑らかな3Dノイズボリュームテクスチャ（64x64x64）
     // ==========================================
-    // 毎フレームの重い3Dハッシュ計算をGPUテクスチャ1回のルックアップに置き換えて爆速化
-    function createNoise3DTexture(size = 32) {
+    function createSmoothNoise3DTexture(size = 64) {
       const data = new Uint8Array(size * size * size);
       for (let i = 0; i < data.length; i++) {
         data[i] = Math.floor(Math.random() * 256);
@@ -228,10 +396,10 @@
       return tex;
     }
 
-    const noise3DTex = createNoise3DTexture(32);
+    const noise3DTex = createSmoothNoise3DTexture(64);
 
     // ==========================================
-    // 4. ユニフォーム定義
+    // 5. ユニフォーム定義
     // ==========================================
     const uniforms = {
       uTime: { value: 0 },
@@ -241,7 +409,7 @@
       uCloudCoverage: { value: params.cloudCoverage },
       uCloudDensity: { value: params.cloudDensity },
       uCloudSpeed: { value: params.cloudSpeed },
-      uCloudSteps: { value: 18 },
+      uCloudSteps: { value: 22 },
       uWindSpeed: { value: params.windSpeed },
       uWaveHeight: { value: params.waveHeight },
       uChoppiness: { value: params.choppiness },
@@ -265,32 +433,35 @@
     updateSunDirection();
 
     // ==========================================
-    // 5. 共通GLSL（物理大気散乱・高速3Dボリュメトリック雲・水中光学）
+    // 6. 共通GLSL（物理大気散乱・滑らかで立体的な積雲シェーダー）
     // ==========================================
     const commonGLSL = /* glsl */ `
       uniform sampler3D uNoise3D;
 
-      float fastNoise3D(vec3 p) {
-        return texture(uNoise3D, p * 0.03125).r;
+      float sampleNoise3D(vec3 p) {
+        return texture(uNoise3D, p * 0.015625).r; // 1/64
       }
 
-      // 3Dテクスチャを使った超高速・高精細積雲FBM
-      float cloudFbm(vec3 p, int octaves) {
-        float val = 0.0;
-        float amp = 0.52;
-        p.x += p.y * 0.18;
-        for (int i = 0; i < 4; i++) {
-          if (i >= octaves) break;
-          float n = fastNoise3D(p);
-          float billow = 1.0 - abs(n * 2.0 - 1.0);
-          val += mix(n, billow, 0.42) * amp;
-          p = p * 2.09 + vec3(0.37, 0.19, 0.53);
-          amp *= 0.48;
-        }
-        return val;
+      // 砂嵐のようなザラつきを消した、滑らかでモコモコした本物の積雲FBM
+      float smoothCumulusFbm(vec3 p) {
+        // 1オクターブ目：大きな雲の塊（ベースボリューム）
+        float n1 = sampleNoise3D(p);
+        float billow1 = 1.0 - abs(n1 * 2.0 - 1.0);
+        float base = mix(n1, billow1, 0.55);
+
+        // 2オクターブ目：中規模の積雲の膨らみ
+        vec3 p2 = p * 2.05 + vec3(7.3, 3.1, 5.7);
+        float n2 = sampleNoise3D(p2);
+        float billow2 = 1.0 - abs(n2 * 2.0 - 1.0);
+        float mid = mix(n2, billow2, 0.50);
+
+        // 3オクターブ目：輪郭を柔らかく整えるディテール（過剰な高周波を抑制）
+        vec3 p3 = p2 * 2.02 + vec3(4.1, 8.2, 2.9);
+        float n3 = sampleNoise3D(p3);
+
+        return base * 0.58 + mid * 0.28 + n3 * 0.14;
       }
 
-      // 物理ベース大気散乱（昼の青空 〜 夕暮れ 〜 夜空）
       vec3 computePhysicalAtmosphere(vec3 rayDir, vec3 sunDir, float atmoDensity) {
         vec3 dir = normalize(vec3(rayDir.x, max(rayDir.y, -0.02), rayDir.z));
         float mu = clamp(dot(dir, sunDir), -1.0, 1.0);
@@ -336,40 +507,47 @@
         return max(sky, vec3(0.0));
       }
 
-      float sampleCloudDensity(vec3 p, float time, float coverage, float densityMult, int octaves) {
-        float h = (p.y - 1050.0) / 1650.0;
+      // 滑らかな積雲の密度サンプリング
+      float sampleCloudDensity(vec3 p, float time, float coverage, float densityMult) {
+        float h = (p.y - 1150.0) / 1750.0;
         if (h <= 0.0 || h >= 1.0) return 0.0;
 
-        float heightGradient = smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.60, 1.0, h));
-        vec3 windOffset = vec3(time * 32.0, time * 1.5, time * 18.0);
-        vec3 samplePos = (p + windOffset) * 0.0065;
+        // 積雲特有の「平らな底面＋丸く盛り上がる頂部」プロファイル
+        float heightGradient = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.55, 1.0, h));
 
-        float macro1 = fastNoise3D(samplePos * 0.45 + vec3(2.3, 0.0, 7.1));
-        float macro2 = fastNoise3D(samplePos * 1.05 - vec3(5.4, 0.0, 3.2));
-        float weatherMap = macro1 * 0.65 + macro2 * 0.35;
+        vec3 windOffset = vec3(time * 28.0, time * 1.2, time * 15.0);
+        // 大きな雲の塊を作る空間スケール
+        vec3 samplePos = (p + windOffset) * 0.0068;
 
-        float localCoverage = clamp(coverage + (weatherMap - 0.48) * 0.55, 0.0, 1.0);
-        float fbm = cloudFbm(samplePos, octaves);
+        // 気象マップ：空全体に自然な雲の集団（クラスター）を配置
+        float weather = sampleNoise3D(samplePos * 0.36 + vec3(3.1, 0.0, 8.4));
+        float localCoverage = clamp(coverage + (weather - 0.48) * 0.52, 0.0, 1.0);
+
+        float fbm = smoothCumulusFbm(samplePos);
         float baseCloud = fbm * heightGradient;
 
-        float threshold = 1.0 - localCoverage * 0.76;
-        float d = smoothstep(threshold, threshold + 0.30, baseCloud);
+        // ソフトな閾値でエッジのザラつきを防止
+        float threshold = 1.0 - localCoverage * 0.78;
+        float d = smoothstep(threshold, threshold + 0.32, baseCloud);
 
-        return d * densityMult * 0.0022;
+        return d * densityMult * 0.0024;
       }
 
+      // 多重散乱近似を含む太陽光の雲内透過計算
       float computeCloudLightTransmittance(vec3 pos, vec3 sunDir, float time, float coverage, float densityMult) {
         float opticalDepth = 0.0;
-        float stepSize = 240.0;
+        float stepSize = 230.0;
         vec3 p = pos;
         for (int i = 0; i < 3; i++) {
           p += sunDir * stepSize;
-          opticalDepth += sampleCloudDensity(p, time, coverage, densityMult, 2) * stepSize;
+          opticalDepth += sampleCloudDensity(p, time, coverage, densityMult) * stepSize;
           stepSize *= 1.5;
         }
-        float beer = exp(-opticalDepth * 2.4);
-        float powder = 1.0 - exp(-opticalDepth * 4.8) * 0.55;
-        return beer * max(powder, 0.42);
+        // 1次散乱＋2次多重散乱（雲の影が真っ黒にならず柔らかく透ける）
+        float primary = exp(-opticalDepth * 2.2);
+        float secondary = exp(-opticalDepth * 0.65) * 0.45;
+        float powder = 1.0 - exp(-opticalDepth * 4.5) * 0.45;
+        return max(primary * powder, secondary);
       }
 
       vec3 renderAtmosphereAndClouds(vec3 rayOrigin, vec3 rayDir, vec3 sunDir, float time, float atmoDensity, float coverage, float densityMult, int maxSteps) {
@@ -379,28 +557,29 @@
           return skyColor;
         }
 
-        float cloudBottom = 1050.0;
-        float cloudTop = 2700.0;
+        float cloudBottom = 1150.0;
+        float cloudTop = 2900.0;
         float tStart = max((cloudBottom - rayOrigin.y) / rayDir.y, 0.0);
-        float tEnd = min((cloudTop - rayOrigin.y) / rayDir.y, 20000.0);
+        float tEnd = min((cloudTop - rayOrigin.y) / rayDir.y, 22000.0);
 
         if (tEnd <= tStart) return skyColor;
 
         float dt = (tEnd - tStart) / float(maxSteps);
-        float jitter = fract(sin(dot(rayDir.xz, vec2(12.9898, 78.233))) * 43758.5453) * dt;
+        // 滑らかなブルーノイズ風ジッター（縞模様を消しつつザラつかない）
+        float jitter = fract(dot(rayDir, vec3(12.9898, 78.233, 37.719))) * dt * 0.5;
         float t = tStart + jitter;
 
         float sunElev = max(sunDir.y, -0.1);
         vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
-        vec3 sunLightColor = exp(-betaRayleigh * 1.15 * (atmoDensity / (max(sunElev, 0.0) + 0.14))) * 2.8 * smoothstep(-0.08, 0.08, sunDir.y);
-        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, atmoDensity) * 0.95;
+        vec3 sunLightColor = exp(-betaRayleigh * 1.15 * (atmoDensity / (max(sunElev, 0.0) + 0.14))) * 2.7 * smoothstep(-0.08, 0.08, sunDir.y);
+        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, atmoDensity) * 0.98;
 
         float cosTheta = dot(rayDir, sunDir);
-        float g1 = 0.62;
-        float g2 = -0.35;
+        float g1 = 0.58;
+        float g2 = -0.32;
         float hg1 = (1.0 - g1 * g1) / (4.0 * 3.14159 * pow(max(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 0.001), 1.5));
         float hg2 = (1.0 - g2 * g2) / (4.0 * 3.14159 * pow(max(1.0 + g2 * g2 - 2.0 * g2 * cosTheta, 0.001), 1.5));
-        float phase = mix(hg2, hg1, 0.72) * 3.0;
+        float phase = mix(hg2, hg1, 0.72) * 2.8;
 
         float transmittance = 1.0;
         vec3 scatteredLight = vec3(0.0);
@@ -408,12 +587,13 @@
         for (int i = 0; i < 28; i++) {
           if (i >= maxSteps || transmittance < 0.025) break;
           vec3 pos = rayOrigin + rayDir * t;
-          float sigma = sampleCloudDensity(pos, time, coverage, densityMult, 4);
+          float sigma = sampleCloudDensity(pos, time, coverage, densityMult);
 
           if (sigma > 0.000001) {
             float lightTrans = computeCloudLightTransmittance(pos, sunDir, time, coverage, densityMult);
             float heightFrac = clamp((pos.y - cloudBottom) / (cloudTop - cloudBottom), 0.0, 1.0);
-            vec3 ambient = ambientSkyColor * mix(0.55, 1.12, heightFrac);
+            // 雲の底面はしっとりとした大気色、上部は明るく輝く
+            vec3 ambient = ambientSkyColor * mix(0.62, 1.15, heightFrac);
 
             vec3 luminance = ambient + sunLightColor * lightTrans * phase;
             float stepTrans = exp(-sigma * dt);
@@ -461,9 +641,8 @@
     `;
 
     // ==========================================
-    // 6. 【超軽量化】2Dパノラマ正距円筒スカイバッファ（1パスレンダリング）
+    // 7. 2Dパノラマスカイバッファ（環境反射用）
     // ==========================================
-    // 6面キューブカメラを廃止し、256x128の1枚2Dバッファに半球の空＆雲を描画
     const skyPanoRT = new THREE.WebGLRenderTarget(256, 128, {
       format: THREE.RGBAFormat,
       type: THREE.HalfFloatType,
@@ -505,16 +684,15 @@
         ${commonGLSL}
 
         void main() {
-          // UV (0..1) を上半球の3D視線ベクトルに変換
           float phi = vUv.x * 6.28318530718;
-          float theta = vUv.y * 1.57079632679; // 0 (地平線) 〜 π/2 (天頂)
+          float theta = vUv.y * 1.57079632679;
           vec3 dir = vec3(
             cos(theta) * cos(phi),
             sin(theta),
             cos(theta) * sin(phi)
           );
           vec3 col = renderAtmosphereAndClouds(
-            vec3(0.0, 10.0, 0.0), dir, uSunDir, uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 10
+            vec3(0.0, 10.0, 0.0), dir, uSunDir, uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 12
           );
           gl_FragColor = vec4(col, 1.0);
         }
@@ -524,7 +702,7 @@
     uniforms.uSkyPanoMap.value = skyPanoRT.texture;
 
     // ==========================================
-    // 7. メインのスカイドーム
+    // 8. メインのスカイドーム
     // ==========================================
     const skyGeo = new THREE.SphereGeometry(3500, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
@@ -589,7 +767,7 @@
     scene.add(skyMesh);
 
     // ==========================================
-    // 8. 非規則オーシャン＆波の衝突シミュレーションシェーダー
+    // 9. 非規則オーシャン＆波の衝突シミュレーションシェーダー
     // ==========================================
     function createOceanGeometry(size = 2400, segments = 240) {
       const geo = new THREE.PlaneGeometry(size, size, segments, segments);
@@ -613,7 +791,6 @@
     const oceanMat = new THREE.ShaderMaterial({
       uniforms: uniforms,
       side: THREE.DoubleSide,
-      wireframe: params.wireframe,
       vertexShader: /* glsl */ `
         uniform float uTime;
         uniform float uWindSpeed;
@@ -699,7 +876,6 @@
           float wavelength = 92.0;
           float steepness = 0.14;
 
-          // 11層の非整数黄金比オクターブ（軽量かつ完全にランダムなうねり）
           for (int i = 0; i < 11; i++) {
             float fi = float(i);
             float ang = baseAngle + fi * goldenAngle + sin(fi * 1.7) * 0.35;
@@ -746,9 +922,8 @@
 
         ${commonGLSL}
 
-        // 3Dノイズテクスチャを利用した高速2Dさざ波・泡サンプリング
         float fastNoise2D(vec2 p) {
-          return texture(uNoise3D, vec3(p * 0.03125, 0.25)).r;
+          return texture(uNoise3D, vec3(p * 0.015625, 0.25)).r;
         }
 
         float seaFbm(vec2 p, float t) {
@@ -768,7 +943,7 @@
         }
 
         vec3 computeDetailNormal(vec2 uv, float t, float distFade, float collisionBoost) {
-          float eps = 0.08;
+          float eps = 0.14;
           float hC = seaFbm(uv, t);
           float hX = seaFbm(uv + vec2(eps, 0.0), t);
           float hZ = seaFbm(uv + vec2(0.0, eps), t);
@@ -776,7 +951,6 @@
           return normalize(vec3((hC - hX) / eps * amp, 1.0, (hC - hZ) / eps * amp));
         }
 
-        // 2Dパノラマテクスチャから空と雲の映り込みを高速取得
         vec3 sampleSkyPano(vec3 dir) {
           vec3 d = normalize(vec3(dir.x, abs(dir.y), dir.z));
           float u = fract(atan(d.z, d.x) * 0.159154943);
@@ -809,7 +983,7 @@
           float t = uTime * uWindSpeed;
 
           float detailFade = exp(-vDist * 0.0065);
-          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.26, t, detailFade, clamp(vCollision, 0.0, 1.0));
+          vec3 detailN = computeDetailNormal(vWorldPos.xz * 0.45, t, detailFade, clamp(vCollision, 0.0, 1.0));
 
           vec3 N = normalize(vec3(
             vNormal.x + detailN.x,
@@ -817,11 +991,10 @@
             vNormal.z + detailN.z
           ));
 
-          // 泡・砕波パターン
           vec2 foamUv = vWorldPos.xz;
-          float f1 = fastNoise2D(foamUv * 0.65 + vec2(t * 0.35, -t * 0.25));
-          float f2 = fastNoise2D(foamUv * 2.4 - vec2(t * 0.5, t * 0.42));
-          float f3 = fastNoise2D(foamUv * 7.5 + vec2(t * 0.8, t * 0.6));
+          float f1 = fastNoise2D(foamUv * 1.2 + vec2(t * 0.65, -t * 0.45));
+          float f2 = fastNoise2D(foamUv * 4.5 - vec2(t * 0.9, t * 0.82));
+          float f3 = fastNoise2D(foamUv * 14.0 + vec2(t * 1.4, t * 1.1));
           float bubbleTexture = f1 * 0.45 + f2 * 0.35 + f3 * 0.20;
 
           float collisionBreak = smoothstep(0.42, 1.15, vCollision + vCrest * 0.28);
@@ -831,9 +1004,6 @@
 
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
 
-          // =========================================================
-          // 【裏面描画】スネルの窓
-          // =========================================================
           if (!gl_FrontFacing) {
             vec3 downN = -N;
             vec3 refracted = refract(-V, downN, 1.333);
@@ -857,9 +1027,6 @@
             return;
           }
 
-          // =========================================================
-          // 【表面描画】高速パノラマ反射 ＋ 衝突波散乱
-          // =========================================================
           float NdotV = max(dot(N, V), 0.0);
           float F0 = 0.02;
           float fresnel = clamp(F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0), 0.0, 0.98);
@@ -877,9 +1044,8 @@
           waterBody += uScatterColor * (backLight * 0.95 + waveThickness * 0.45) * sunVisibility * (0.4 + uWaterClarity);
           waterBody += vec3(0.08, 0.42, 0.48) * smoothstep(0.3, 0.9, collisionBreak) * sunVisibility * 0.55;
 
-          // 高速コースティクス（3Dノイズ利用）
-          float c1 = fastNoise2D(vWorldPos.xz * 1.4 + N.xz * 2.0 + vec2(t * 0.5, -t * 0.4));
-          float c2 = fastNoise2D(vWorldPos.xz * 1.8 - N.xz * 2.0 - vec2(t * 0.4, t * 0.6));
+          float c1 = fastNoise2D(vWorldPos.xz * 2.5 + N.xz * 3.5 + vec2(t * 0.8, -t * 0.6));
+          float c2 = fastNoise2D(vWorldPos.xz * 3.2 - N.xz * 3.5 - vec2(t * 0.6, t * 0.9));
           float caustics = pow(1.0 - abs(c1 - c2), 6.0);
           waterBody += vec3(0.18, 0.45, 0.52) * caustics * detailFade * sunVisibility * uWaterClarity * 0.65;
 
@@ -913,7 +1079,7 @@
     scene.add(oceanMesh);
 
     // ==========================================
-    // 9. 水中マリンスノーパーティクル
+    // 10. 水中マリンスノーパーティクル
     // ==========================================
     const particleCount = 1200;
     const particleGeo = new THREE.BufferGeometry();
@@ -977,7 +1143,7 @@
     scene.add(marineSnow);
 
     // ==========================================
-    // 10. CPU側 波高サンプリング
+    // 11. CPU側 波高サンプリング
     // ==========================================
     function getApproximateWaveHeight(x, z, time) {
       const t = time * params.windSpeed;
@@ -1003,25 +1169,25 @@
     }
 
     // ==========================================
-    // 11. 自動FPS最適化＆画質プリセット
+    // 12. 自動FPS最適化＆画質プリセット
     // ==========================================
-    let currentTier = 'Medium'; // Low / Medium / High
+    let currentTier = 'Medium';
 
     function setRenderTier(tier) {
       currentTier = tier;
       if (tier === 'Low') {
         renderer.setPixelRatio(1.0);
-        uniforms.uCloudSteps.value = 12;
+        uniforms.uCloudSteps.value = 14;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 170);
       } else if (tier === 'Medium') {
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.35));
-        uniforms.uCloudSteps.value = 18;
+        uniforms.uCloudSteps.value = 22;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 230);
       } else {
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
-        uniforms.uCloudSteps.value = 26;
+        uniforms.uCloudSteps.value = 28;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 320);
       }
@@ -1035,7 +1201,7 @@
     }
 
     // ==========================================
-    // 12. UI コントロール＆シーンプリセット＆URL共有
+    // 13. UI コントロール＆シーンプリセット＆URL共有
     // ==========================================
     const gui = new GUI({ title: 'Engine Controls' });
 
@@ -1052,6 +1218,7 @@
       },
       hideUi: () => {
         gui.domElement.style.display = 'none';
+        audioBadge.style.display = 'none';
         document.getElementById('ui-overlay').style.opacity = '0';
         document.getElementById('show-ui-btn').style.display = 'block';
       }
@@ -1059,6 +1226,7 @@
 
     document.getElementById('show-ui-btn').addEventListener('click', () => {
       gui.domElement.style.display = 'block';
+      audioBadge.style.display = 'block';
       document.getElementById('ui-overlay').style.opacity = '1';
       document.getElementById('show-ui-btn').style.display = 'none';
     });
@@ -1074,12 +1242,11 @@
       }
     });
 
-    // シーンプリセット集（動画撮影やデモにすぐ使える絶景設定）
     const scenePresets = {
-      '南国の快晴': { sunElevation: 38, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.45, cloudDensity: 1.0, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
-      '黄金の夕暮れ': { sunElevation: 4.5, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.62, cloudDensity: 1.25, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
-      '嵐の外洋・激浪': { sunElevation: 14, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.88, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
-      '静かな月夜': { sunElevation: -2.0, sunAzimuth: 215, atmosphereDensity: 1.0, cloudCoverage: 0.38, cloudDensity: 0.9, windSpeed: 0.65, waveHeight: 0.55, choppiness: 0.9, collisionFoam: 0.6, waterClarity: 0.8 }
+      '南国の快晴': { sunElevation: 38, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.45, cloudDensity: 1.1, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
+      '黄金の夕暮れ': { sunElevation: 4.5, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.60, cloudDensity: 1.3, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
+      '嵐の外洋・激浪': { sunElevation: 14, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.86, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
+      '静かな月夜': { sunElevation: -2.0, sunAzimuth: 215, atmosphereDensity: 1.0, cloudCoverage: 0.38, cloudDensity: 0.95, windSpeed: 0.65, waveHeight: 0.55, choppiness: 0.9, collisionFoam: 0.6, waterClarity: 0.8 }
     };
 
     gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
@@ -1104,8 +1271,9 @@
       syncStateToURL();
     });
 
+    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(syncStateToURL);
     gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
-    gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI非表示)');
+    gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
     const envFolder = gui.addFolder('Atmosphere & Clouds');
     envFolder.add(params, 'sunElevation', -3, 75, 0.5).name('太陽高度').onChange(updateSunDirection);
@@ -1136,7 +1304,7 @@
     }}, 'surface').name('海上に戻る');
 
     // ==========================================
-    // 13. リサイズ対応＆メインループ（自動FPS制御付き）
+    // 14. リサイズ対応＆メインループ
     // ==========================================
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
@@ -1146,6 +1314,7 @@
 
     const clock = new THREE.Clock();
     const fpsEl = document.getElementById('fps-counter');
+    let lastTime = 0;
     let frameCount = 0;
     let fpsFrames = 0;
     let fpsLastTime = performance.now();
@@ -1153,11 +1322,12 @@
     function animate() {
       requestAnimationFrame(animate);
       const elapsed = clock.getElapsedTime();
+      const dt = Math.min(elapsed - lastTime, 0.1);
+      lastTime = elapsed;
       uniforms.uTime.value = elapsed;
 
       controls.update();
 
-      // 2Dパノラマスカイは3フレームに1回だけ更新（さらに超軽量化）
       if (frameCount % 3 === 0) {
         renderer.setRenderTarget(skyPanoRT);
         renderer.render(panoScene, panoCamera);
@@ -1165,7 +1335,6 @@
       }
       frameCount++;
 
-      // FPS計測＆Auto画質調整
       fpsFrames++;
       const now = performance.now();
       if (now - fpsLastTime >= 1000) {
@@ -1189,6 +1358,9 @@
 
       uniforms.uIsUnderwater.value = isUnderwater ? 1.0 : 0.0;
       uniforms.uCameraDepth.value = Math.max(depth, 0.0);
+
+      // リアルタイム波音＆水中音響フィルター更新
+      oceanAudio.update(dt, isUnderwater);
 
       marineSnow.position.x = camera.position.x;
       marineSnow.position.z = camera.position.z;
