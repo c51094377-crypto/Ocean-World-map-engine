@@ -126,61 +126,152 @@
     import GUI from 'lil-gui';
 
     // ==========================================
-    // 1. URLパラメータ解析（URL駆動エンジン）
+    // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン
     // ==========================================
-    const urlParams = new URLSearchParams(window.location.search);
+    const scenePresets = {
+      '南国の快晴': { sunElevation: 38, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
+      '黄金の夕暮れ': { sunElevation: 4.5, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
+      '嵐の外洋・激浪': { sunElevation: 14, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
+      '静かな月夜': { sunElevation: -2.0, sunAzimuth: 215, atmosphereDensity: 1.0, cloudCoverage: 0.36, cloudDensity: 1.0, windSpeed: 0.65, waveHeight: 0.55, choppiness: 0.9, collisionFoam: 0.6, waterClarity: 0.8 }
+    };
 
-    function getParamFloat(key, defaultVal) {
-      const val = parseFloat(urlParams.get(key));
-      return Number.isFinite(val) ? val : defaultVal;
+    const presetAliases = {
+      tropical: '南国の快晴',
+      sunset: '黄金の夕暮れ',
+      storm: '嵐の外洋・激浪',
+      night: '静かな月夜'
+    };
+
+    function getCombinedUrlParams() {
+      const merged = new URLSearchParams(window.location.search);
+      if (window.location.hash && window.location.hash.length > 1) {
+        const hashStr = window.location.hash.substring(1);
+        const hashParams = new URLSearchParams(hashStr);
+        hashParams.forEach((v, k) => merged.set(k, v));
+      }
+      return merged;
     }
 
     const params = {
       preset: 'Custom',
-      quality: urlParams.get('q') || 'Auto',
-      soundVolume: getParamFloat('vol', 0.70),
-      sunElevation: getParamFloat('sun', 24.0),
-      sunAzimuth: getParamFloat('az', 215.0),
-      atmosphereDensity: getParamFloat('atmo', 1.0),
-      cloudCoverage: getParamFloat('cloud', 0.46),
-      cloudDensity: getParamFloat('cdens', 1.25),
-      cloudSpeed: getParamFloat('cspeed', 1.0),
-      windSpeed: getParamFloat('wind', 1.15),
-      waveHeight: getParamFloat('wave', 1.0),
-      choppiness: getParamFloat('chop', 1.4),
-      collisionFoam: getParamFloat('foam', 1.2),
-      waterClarity: getParamFloat('clarity', 0.78),
-      godRaysIntensity: getParamFloat('rays', 1.0)
+      quality: 'Auto',
+      autoFly: false,
+      uiHidden: false,
+      soundVolume: 0.70,
+      sunElevation: 24.0,
+      sunAzimuth: 215.0,
+      atmosphereDensity: 1.0,
+      cloudCoverage: 0.46,
+      cloudDensity: 1.25,
+      cloudSpeed: 1.0,
+      windSpeed: 1.15,
+      waveHeight: 1.0,
+      choppiness: 1.4,
+      collisionFoam: 1.2,
+      waterClarity: 0.78,
+      godRaysIntensity: 1.0,
+      camX: 0,
+      camY: 11,
+      camZ: 40,
+      targetX: 0,
+      targetY: 2.5,
+      targetZ: 0
     };
 
-    let urlSyncTimer = null;
-    function syncStateToURL() {
-      clearTimeout(urlSyncTimer);
-      urlSyncTimer = setTimeout(() => {
-        const p = new URLSearchParams();
-        p.set('q', params.quality);
-        p.set('vol', params.soundVolume.toFixed(2));
-        p.set('sun', params.sunElevation.toFixed(1));
-        p.set('az', Math.round(params.sunAzimuth));
-        p.set('atmo', params.atmosphereDensity.toFixed(2));
-        p.set('cloud', params.cloudCoverage.toFixed(2));
-        p.set('cdens', params.cloudDensity.toFixed(2));
-        p.set('cspeed', params.cloudSpeed.toFixed(1));
-        p.set('wind', params.windSpeed.toFixed(2));
-        p.set('wave', params.waveHeight.toFixed(2));
-        p.set('chop', params.choppiness.toFixed(2));
-        p.set('foam', params.collisionFoam.toFixed(2));
-        p.set('clarity', params.waterClarity.toFixed(2));
-        p.set('rays', params.godRaysIntensity.toFixed(2));
-        p.set('cx', camera.position.x.toFixed(1));
-        p.set('cy', camera.position.y.toFixed(1));
-        p.set('cz', camera.position.z.toFixed(1));
-        p.set('tx', controls.target.x.toFixed(1));
-        p.set('ty', controls.target.y.toFixed(1));
-        p.set('tz', controls.target.z.toFixed(1));
+    function parseStateFromURL() {
+      const p = getCombinedUrlParams();
+      const num = (k, fallback) => {
+        if (!p.has(k)) return fallback;
+        const v = parseFloat(p.get(k));
+        return Number.isFinite(v) ? v : fallback;
+      };
 
-        window.history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
-      }, 200);
+      // プリセット指定があれば先にベースとして適用
+      if (p.has('preset')) {
+        const rawPreset = p.get('preset');
+        const resolvedName = presetAliases[rawPreset.toLowerCase()] || rawPreset;
+        if (scenePresets[resolvedName]) {
+          params.preset = resolvedName;
+          Object.assign(params, scenePresets[resolvedName]);
+        }
+      }
+
+      if (p.has('q')) params.quality = p.get('q');
+      if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
+      if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
+
+      params.soundVolume = num('vol', params.soundVolume);
+      params.sunElevation = num('sun', params.sunElevation);
+      params.sunAzimuth = num('az', params.sunAzimuth);
+      params.atmosphereDensity = num('atmo', params.atmosphereDensity);
+      params.cloudCoverage = num('cloud', params.cloudCoverage);
+      params.cloudDensity = num('cdens', params.cloudDensity);
+      params.cloudSpeed = num('cspeed', params.cloudSpeed);
+      params.windSpeed = num('wind', params.windSpeed);
+      params.waveHeight = num('wave', params.waveHeight);
+      params.choppiness = num('chop', params.choppiness);
+      params.collisionFoam = num('foam', params.collisionFoam);
+      params.waterClarity = num('clarity', params.waterClarity);
+      params.godRaysIntensity = num('rays', params.godRaysIntensity);
+
+      params.camX = num('cx', params.camX);
+      params.camY = num('cy', params.camY);
+      params.camZ = num('cz', params.camZ);
+      params.targetX = num('tx', params.targetX);
+      params.targetY = num('ty', params.targetY);
+      params.targetZ = num('tz', params.targetZ);
+    }
+
+    parseStateFromURL();
+
+    let isApplyingFromURL = false;
+    let urlSyncTimer = null;
+
+    function buildStateHashString() {
+      const p = new URLSearchParams();
+      if (params.preset !== 'Custom') {
+        const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
+        p.set('preset', revAlias ? revAlias[0] : params.preset);
+      }
+      p.set('q', params.quality);
+      if (params.autoFly) p.set('fly', '1');
+      if (params.uiHidden) p.set('ui', '0');
+      p.set('vol', params.soundVolume.toFixed(2));
+      p.set('sun', params.sunElevation.toFixed(1));
+      p.set('az', Math.round(params.sunAzimuth));
+      p.set('atmo', params.atmosphereDensity.toFixed(2));
+      p.set('cloud', params.cloudCoverage.toFixed(2));
+      p.set('cdens', params.cloudDensity.toFixed(2));
+      p.set('cspeed', params.cloudSpeed.toFixed(1));
+      p.set('wind', params.windSpeed.toFixed(2));
+      p.set('wave', params.waveHeight.toFixed(2));
+      p.set('chop', params.choppiness.toFixed(2));
+      p.set('foam', params.collisionFoam.toFixed(2));
+      p.set('clarity', params.waterClarity.toFixed(2));
+      p.set('rays', params.godRaysIntensity.toFixed(2));
+      p.set('cx', camera.position.x.toFixed(2));
+      p.set('cy', camera.position.y.toFixed(2));
+      p.set('cz', camera.position.z.toFixed(2));
+      p.set('tx', controls.target.x.toFixed(2));
+      p.set('ty', controls.target.y.toFixed(2));
+      p.set('tz', controls.target.z.toFixed(2));
+      return p.toString();
+    }
+
+    function syncStateToURL(immediate = false) {
+      if (isApplyingFromURL) return;
+      clearTimeout(urlSyncTimer);
+      const write = () => {
+        const hashStr = buildStateHashString();
+        // Safari/GitHub Pagesでも確実に動作するハッシュベース同期
+        try {
+          window.history.replaceState(null, '', `${window.location.pathname}#${hashStr}`);
+        } catch (e) {
+          window.location.hash = hashStr;
+        }
+      };
+      if (immediate) write();
+      else urlSyncTimer = setTimeout(write, 180);
     }
 
     // ==========================================
@@ -333,17 +424,11 @@
     // ==========================================
     const scene = new THREE.Scene();
 
-    // nearを0.03にして波スレスレでもカメラのニアクリップ面が波を突き抜けないように保護
     const camera = new THREE.PerspectiveCamera(
       55,
       window.innerWidth / window.innerHeight,
       0.03,
       4500
-    );
-    camera.position.set(
-      getParamFloat('cx', 0),
-      getParamFloat('cy', 11),
-      getParamFloat('cz', 40)
     );
 
     const renderer = new THREE.WebGLRenderer({
@@ -365,12 +450,17 @@
     controls.minPolarAngle = 0.02;
     controls.minDistance = 1.0;
     controls.maxDistance = 350.0;
-    controls.target.set(
-      getParamFloat('tx', 0),
-      getParamFloat('ty', 2.5),
-      getParamFloat('tz', 0)
-    );
-    controls.addEventListener('change', syncStateToURL);
+
+    // URLから読み込んだカメラ位置と視線を強制適用（OrbitControlsの初期上書きを防止）
+    function applyCameraFromParams() {
+      camera.position.set(params.camX, params.camY, params.camZ);
+      controls.target.set(params.targetX, params.targetY, params.targetZ);
+      camera.lookAt(controls.target);
+      controls.update();
+    }
+    applyCameraFromParams();
+
+    controls.addEventListener('change', () => syncStateToURL(false));
 
     // ==========================================
     // 4. 滑らかな3Dノイズボリュームテクスチャ（64x64x64）
@@ -413,7 +503,7 @@
       uWaterClarity: { value: params.waterClarity },
       uGodRays: { value: params.godRaysIntensity },
       uIsUnderwater: { value: 0.0 },
-      uSubmergeBlend: { value: 0.0 }, // 0.0(完全水上) 〜 1.0(完全水中)の連続ブレンド
+      uSubmergeBlend: { value: 0.0 },
       uCameraDepth: { value: 0.0 },
       uSkyPanoMap: { value: null },
       uDeepColor: { value: new THREE.Color(0x011324) },
@@ -425,7 +515,6 @@
       const phi = THREE.MathUtils.degToRad(90 - params.sunElevation);
       const theta = THREE.MathUtils.degToRad(params.sunAzimuth);
       uniforms.uSunDir.value.setFromSphericalCoords(1, phi, theta).normalize();
-      syncStateToURL();
     }
     updateSunDirection();
 
@@ -436,23 +525,19 @@
       uniform sampler3D uNoise3D;
 
       float sampleNoise3D(vec3 p) {
-        return texture(uNoise3D, p * 0.015625).r; // 1/64
+        return texture(uNoise3D, p * 0.015625).r;
       }
 
-      // 雄大で自然な積雲（Cumulus）を作る低周波〜中周波フラクタル
       float naturalCumulusFbm(vec3 p) {
-        // 1層目：大きな雲の塊の骨格（ゆったりとしたスケール）
         float n1 = sampleNoise3D(p);
         float billow1 = 1.0 - abs(n1 * 2.0 - 1.0);
         float shape = mix(n1, billow1, 0.45);
 
-        // 2層目：雲のモコモコした膨らみ
         vec3 p2 = p * 2.03 + vec3(5.2, 2.7, 8.1);
         float n2 = sampleNoise3D(p2);
         float billow2 = 1.0 - abs(n2 * 2.0 - 1.0);
         shape = shape * 0.65 + mix(n2, billow2, 0.4) * 0.35;
 
-        // 3層目：輪郭の柔らかな揺らぎ
         vec3 p3 = p2 * 2.11 + vec3(3.7, 6.4, 1.9);
         float n3 = sampleNoise3D(p3);
         shape = shape * 0.85 + n3 * 0.15;
@@ -505,20 +590,15 @@
         return max(sky, vec3(0.0));
       }
 
-      // 雄大な雲の塊と抜けるような青空のコントラストを作る密度場
       float sampleCloudDensity(vec3 p, float time, float coverage, float densityMult) {
-        // 雲層の高度（1300m 〜 3400m）
         float h = (p.y - 1300.0) / 2100.0;
         if (h <= 0.0 || h >= 1.0) return 0.0;
 
-        // 積雲の高度プロファイル（底面は平ら、上に向かって丸く盛り上がる）
         float heightGradient = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.50, 1.0, h));
 
         vec3 windOffset = vec3(time * 24.0, time * 0.8, time * 14.0);
-        // ★ スケールを小さくして（約1/3）1つ1つの雲の塊を大きく雄大にする
         vec3 samplePos = (p + windOffset) * 0.0022;
 
-        // 大規模気象マップ：「雲が浮かぶエリア」と「快晴の青空エリア」をはっきり分ける
         float macroWeather = sampleNoise3D(samplePos * 0.38 + vec3(4.2, 0.0, 9.1));
         float weatherMask = smoothstep(0.32, 0.72, macroWeather);
         float localCoverage = clamp(coverage * (0.35 + 1.15 * weatherMask), 0.0, 1.0);
@@ -606,7 +686,6 @@
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
-      // 深いコバルトブルーの水中空間とゴッドレイ（白飛び防止済み）
       vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
         float depthAtten = exp(-max(depth, 0.0) * (0.042 / max(clarity, 0.25)));
@@ -757,7 +836,6 @@
           );
 
           vec3 uwCol = computeUnderwaterVolume(dir, uSunDir, uCameraDepth, uWaterClarity, uTime, uGodRays);
-          // 水面スレスレでも急激に切り替わらないよう連続ブレンド
           gl_FragColor = vec4(mix(skyCol, uwCol, uSubmergeBlend), 1.0);
         }
       `
@@ -1003,9 +1081,6 @@
 
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
 
-          // =========================================================
-          // 【裏面描画】水中から見上げた水面・半水面メニスカス（白飛び完全防止）
-          // =========================================================
           if (!gl_FrontFacing) {
             vec3 downN = -N;
             vec3 refracted = refract(-V, downN, 1.333);
@@ -1013,28 +1088,21 @@
 
             vec3 surfaceView;
             float cosIncident = max(dot(V, downN), 0.0);
-            // スネルの窓の滑らかな透過係数（臨界角付近でパキッと割れず自然に溶ける）
             float snellWindow = smoothstep(0.58, 0.92, cosIncident);
 
             if (length(refracted) < 0.001 || snellWindow <= 0.001) {
-              // 全反射領域：深海の光が水面に穏やかに反射
               surfaceView = uwVolume * 1.12;
             } else {
               vec3 skyThroughWater = sampleSkyPano(refracted);
-              // 水の吸収色（赤が減衰し深いマリンブルーが残る）を乗算して白飛びを防止
               vec3 waterAbsorption = mix(vec3(0.08, 0.32, 0.48), vec3(0.22, 0.56, 0.68), uWaterClarity);
-              // HDR輝度を適度にクランプして画面が真っ白になるのを防ぐ
               vec3 transmittedSky = clamp(skyThroughWater, 0.0, 1.8) * waterAbsorption;
               surfaceView = mix(uwVolume * 1.12, transmittedSky, snellWindow * 0.85);
             }
 
-            // 水面裏の泡（主張しすぎない穏やかなシルエット）
             vec3 uwFoamCol = mix(uwVolume, vec3(0.25, 0.58, 0.68) * (0.3 + 0.7 * sunVisibility), 0.65);
             surfaceView = mix(surfaceView, uwFoamCol, clamp(foam * 0.65, 0.0, 0.75));
 
-            // 近い距離から滑らかに水中フォグへ馴染ませる（半水面での巨大な白い壁を消す）
             float uwFog = 1.0 - exp(-vDist * (0.045 / max(uWaterClarity, 0.3)));
-            // カメラが水面スレスレ（vDist < 1.2）の時は水面境界のメニスカス色へ自然に溶かす
             float nearClipFade = smoothstep(0.05, 0.85, vDist);
             vec3 finalUwColor = mix(uwVolume * 1.15, mix(surfaceView, uwVolume, clamp(uwFog, 0.0, 1.0)), nearClipFade);
 
@@ -1042,9 +1110,6 @@
             return;
           }
 
-          // =========================================================
-          // 【表面描画】
-          // =========================================================
           float NdotV = max(dot(N, V), 0.0);
           float F0 = 0.02;
           float fresnel = clamp(F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0), 0.0, 0.98);
@@ -1162,7 +1227,7 @@
     scene.add(marineSnow);
 
     // ==========================================
-    // 11. CPU側 波高サンプリング（GPUの11オクターブと完全一致）
+    // 11. CPU側 波高サンプリング
     // ==========================================
     function getExactWaveHeight(x, z, time) {
       const t = time * params.windSpeed;
@@ -1221,107 +1286,122 @@
     }
 
     // ==========================================
-    // 13. UI コントロール＆シーンプリセット＆URL共有
+    // 13. UI コントロール＆URL双方向同期
     // ==========================================
     const gui = new GUI({ title: 'Engine Controls' });
 
+    function setUiVisibility(hidden) {
+      params.uiHidden = hidden;
+      gui.domElement.style.display = hidden ? 'none' : 'block';
+      audioBadge.style.display = hidden ? 'none' : 'block';
+      document.getElementById('ui-overlay').style.opacity = hidden ? '0' : '1';
+      document.getElementById('show-ui-btn').style.display = hidden ? 'block' : 'none';
+      syncStateToURL(true);
+    }
+
     const shareActions = {
       copyUrl: () => {
-        syncStateToURL();
-        setTimeout(() => {
-          navigator.clipboard?.writeText(window.location.href).then(() => {
-            const toast = document.getElementById('toast');
-            toast.classList.add('show');
-            setTimeout(() => toast.classList.remove('show'), 2600);
-          });
-        }, 220);
+        syncStateToURL(true);
+        const fullUrl = `${window.location.origin}${window.location.pathname}#${buildStateHashString()}`;
+        navigator.clipboard?.writeText(fullUrl).then(() => {
+          const toast = document.getElementById('toast');
+          toast.classList.add('show');
+          setTimeout(() => toast.classList.remove('show'), 2600);
+        });
       },
-      hideUi: () => {
-        gui.domElement.style.display = 'none';
-        audioBadge.style.display = 'none';
-        document.getElementById('ui-overlay').style.opacity = '0';
-        document.getElementById('show-ui-btn').style.display = 'block';
-      }
+      hideUi: () => setUiVisibility(true)
     };
 
-    document.getElementById('show-ui-btn').addEventListener('click', () => {
-      gui.domElement.style.display = 'block';
-      audioBadge.style.display = 'block';
-      document.getElementById('ui-overlay').style.opacity = '1';
-      document.getElementById('show-ui-btn').style.display = 'none';
-    });
+    document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'h' || e.key === 'H') {
-        const isHidden = gui.domElement.style.display === 'none';
-        if (isHidden) {
-          document.getElementById('show-ui-btn').click();
-        } else {
-          shareActions.hideUi();
-        }
+        setUiVisibility(!params.uiHidden);
       }
     });
 
-    const scenePresets = {
-      '南国の快晴': { sunElevation: 38, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
-      '黄金の夕暮れ': { sunElevation: 4.5, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
-      '嵐の外洋・激浪': { sunElevation: 14, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
-      '静かな月夜': { sunElevation: -2.0, sunAzimuth: 215, atmosphereDensity: 1.0, cloudCoverage: 0.36, cloudDensity: 1.0, windSpeed: 0.65, waveHeight: 0.55, choppiness: 0.9, collisionFoam: 0.6, waterClarity: 0.8 }
-    };
-
-    gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
-      const p = scenePresets[name];
-      if (!p) return;
-      Object.assign(params, p);
+    function syncAllUniformsFromParams() {
       updateSunDirection();
       uniforms.uAtmoDensity.value = params.atmosphereDensity;
       uniforms.uCloudCoverage.value = params.cloudCoverage;
       uniforms.uCloudDensity.value = params.cloudDensity;
+      uniforms.uCloudSpeed.value = params.cloudSpeed;
       uniforms.uWindSpeed.value = params.windSpeed;
       uniforms.uWaveHeight.value = params.waveHeight;
       uniforms.uChoppiness.value = params.choppiness;
       uniforms.uCollisionFoam.value = params.collisionFoam;
       uniforms.uWaterClarity.value = params.waterClarity;
+      uniforms.uGodRays.value = params.godRaysIntensity;
+    }
+
+    gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
+      const p = scenePresets[name];
+      if (!p) return;
+      Object.assign(params, p);
+      syncAllUniformsFromParams();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
-      syncStateToURL();
+      syncStateToURL(true);
     });
 
     gui.add(params, 'quality', ['Auto', 'Low', 'Medium', 'High']).name('画質・軽さ設定').onChange((q) => {
       if (q !== 'Auto') setRenderTier(q);
-      syncStateToURL();
+      syncStateToURL(true);
     });
 
-    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(syncStateToURL);
+    gui.add(params, 'autoFly').name('🚁 自動ドローン飛行').onChange(() => syncStateToURL(true));
+    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false));
     gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
     const envFolder = gui.addFolder('Atmosphere & Clouds');
-    envFolder.add(params, 'sunElevation', -3, 75, 0.5).name('太陽高度').onChange(updateSunDirection);
-    envFolder.add(params, 'sunAzimuth', 0, 360, 1).name('太陽方位').onChange(updateSunDirection);
-    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(); });
-    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(); });
-    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(); });
-    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(); });
+    envFolder.add(params, 'sunElevation', -3, 75, 0.5).name('太陽高度').onChange(() => { updateSunDirection(); syncStateToURL(false); });
+    envFolder.add(params, 'sunAzimuth', 0, 360, 1).name('太陽方位').onChange(() => { updateSunDirection(); syncStateToURL(false); });
+    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(false); });
+    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(false); });
+    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(false); });
+    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false); });
 
     const waveFolder = gui.addFolder('Ocean & Wave Collision');
-    waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('風速').onChange(v => { uniforms.uWindSpeed.value = v; syncStateToURL(); });
-    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(); });
-    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(); });
-    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(); });
-    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(); });
+    waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('風速').onChange(v => { uniforms.uWindSpeed.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(false); });
 
     const uwFolder = gui.addFolder('Underwater');
-    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.0, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(); });
+    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.0, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false); });
     uwFolder.add({ dive: () => {
+      params.autoFly = false;
       camera.position.set(0, -6, 18);
       controls.target.set(0, -2, 0);
-      syncStateToURL();
+      controls.update();
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
+      syncStateToURL(true);
     }}, 'dive').name('水中に潜る');
     uwFolder.add({ surface: () => {
+      params.autoFly = false;
       camera.position.set(0, 11, 40);
       controls.target.set(0, 2.5, 0);
-      syncStateToURL();
+      controls.update();
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
+      syncStateToURL(true);
     }}, 'surface').name('海上に戻る');
+
+    // URLが手動で書き換えられた時（hashchange / popstate）にも即座に再描画
+    window.addEventListener('hashchange', () => {
+      isApplyingFromURL = true;
+      parseStateFromURL();
+      syncAllUniformsFromParams();
+      applyCameraFromParams();
+      if (params.quality !== 'Auto') setRenderTier(params.quality);
+      setUiVisibility(params.uiHidden);
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
+      isApplyingFromURL = false;
+    });
+
+    // 初期UI状態とハッシュの反映
+    if (params.uiHidden) setUiVisibility(true);
+    syncStateToURL(true);
 
     // ==========================================
     // 14. リサイズ対応＆メインループ
@@ -1345,6 +1425,15 @@
       const dt = Math.min(elapsed - lastTime, 0.1);
       lastTime = elapsed;
       uniforms.uTime.value = elapsed;
+
+      if (params.autoFly) {
+        const radius = 46;
+        const angle = elapsed * 0.14;
+        camera.position.x = Math.sin(angle) * radius;
+        camera.position.z = Math.cos(angle) * radius;
+        camera.position.y = 7.5 + Math.sin(elapsed * 0.35) * 3.0;
+        controls.target.set(0, 2.2, 0);
+      }
 
       controls.update();
 
@@ -1376,7 +1465,6 @@
       const depth = waveYAtCam - camera.position.y;
       const isUnderwater = depth > 0.0;
 
-      // 水面スレスレ（±0.45m）で背景空と水中空間を滑らかにブレンドし、白壁や境界破綻を防止
       const submergeBlend = THREE.MathUtils.smoothstep(depth, -0.35, 0.45);
 
       uniforms.uIsUnderwater.value = isUnderwater ? 1.0 : 0.0;
