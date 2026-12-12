@@ -160,11 +160,11 @@
       autoFly: false,
       uiHidden: false,
       soundVolume: 0.70,
-      timeOfDay: 16.2,       // 0.0 〜 24.0 時間
-      dayNightCycle: false,  // 自動昼夜サイクル
-      cycleSpeed: 0.25,      // 1秒あたりのゲーム内時間(時間)
+      timeOfDay: 16.2,
+      dayNightCycle: false,
+      cycleSpeed: 0.25,
       sunAzimuth: 215.0,
-      moonPhase: 0.88,       // 0.0(新月) 〜 1.0(満月)
+      moonPhase: 0.88,
       starIntensity: 1.15,
       atmosphereDensity: 1.0,
       cloudCoverage: 0.44,
@@ -528,7 +528,6 @@
     const clockDisplayEl = document.getElementById('clock-display');
 
     function updateCelestialBodies() {
-      // 24時間(0〜24)を太陽の公転角へ変換（6:00日の出、12:00南中、18:00日の入り、0:00真夜中）
       const hourAngle = ((params.timeOfDay - 6.0) / 24.0) * Math.PI * 2.0;
       const maxElevationRad = THREE.MathUtils.degToRad(62.0);
       const sunY = Math.sin(hourAngle) * Math.sin(maxElevationRad);
@@ -541,7 +540,6 @@
         Math.sin(azRad) * horizRadius
       ).normalize();
 
-      // 月は太陽のほぼ反対側（少し軌道傾斜をつけて美しい位置に昇る）
       const moonHourAngle = hourAngle + Math.PI + 0.18;
       const moonY = Math.sin(moonHourAngle) * THREE.MathUtils.degToRad(48.0);
       const moonHoriz = Math.sqrt(Math.max(1.0 - moonY * moonY, 0.0001));
@@ -552,7 +550,6 @@
         Math.sin(moonAz) * moonHoriz
       ).normalize();
 
-      // 星空の日周運動（地球の自転に合わせて回転）
       uniforms.uSkyRotation.value = (params.timeOfDay / 24.0) * Math.PI * 2.0;
       uniforms.uMoonPhase.value = params.moonPhase;
       uniforms.uStarIntensity.value = params.starIntensity;
@@ -573,7 +570,6 @@
         return texture(uNoise3D, p * 0.015625).r;
       }
 
-      // 3D空間ハッシュ（ポリゴン不要の星空・銀河生成用）
       vec3 hash33(vec3 p) {
         p = vec3(
           dot(p, vec3(127.1, 311.7, 74.7)),
@@ -583,40 +579,32 @@
         return fract(sin(p) * 43758.5453123);
       }
 
-      // Y軸回転
       vec3 rotateY(vec3 v, float angle) {
         float c = cos(angle);
         float s = sin(angle);
         return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
       }
 
-      // ★ プロシージャル天の川＆瞬く3D星空（テクスチャ・モデル一切不要）
       vec3 computeProceduralStarsAndMilkyWay(vec3 rayDir, vec3 sunDir, float skyRot, float time, float starPower) {
         if (rayDir.y <= -0.02 || starPower <= 0.01) return vec3(0.0);
 
-        // 太陽が沈むにつれて星が見え始める（トワイライト遷移）
         float nightVisibility = smoothstep(0.08, -0.14, sunDir.y);
         if (nightVisibility <= 0.001) return vec3(0.0);
 
-        // 地平線付近の大気減衰
         float horizonFade = smoothstep(0.0, 0.18, rayDir.y);
 
-        // 天球を地球の自転に合わせて回転
         vec3 astroDir = rotateY(rayDir, skyRot);
-        // 銀河座標系へ傾斜
         vec3 galDir = normalize(vec3(
           astroDir.x * 0.82 - astroDir.y * 0.57,
           astroDir.x * 0.57 + astroDir.y * 0.82,
           astroDir.z
         ));
 
-        // 1. 天の川（Milky Way）の淡い光の帯と暗黒星雲
         float band = exp(-pow(galDir.y * 4.2, 2.0));
         float mwCloud = sampleNoise3D(galDir * 32.0) * 0.6 + sampleNoise3D(galDir * 78.0) * 0.4;
         float dustLane = smoothstep(0.35, 0.72, sampleNoise3D(galDir * 52.0 + vec3(4.1, 1.7, 2.3)));
         vec3 milkyWay = mix(vec3(0.08, 0.14, 0.28), vec3(0.24, 0.30, 0.45), mwCloud) * band * (1.0 - dustLane * 0.65) * 0.55;
 
-        // 2. 2層構造の3Dボロノイ星空（1等星〜微光星まで）
         vec3 totalStars = vec3(0.0);
         for (int layer = 0; layer < 2; layer++) {
           float scale = (layer == 0) ? 55.0 : 125.0;
@@ -625,21 +613,17 @@
           vec3 f = fract(p);
 
           vec3 h = hash33(id + float(layer) * 19.3);
-          // セルの中心付近にランダムオフセットで星を配置
           vec3 starPos = 0.2 + 0.6 * h;
           float dist = length(f - starPos);
 
-          // 星の出現確率（明るい星は少なく、微光星は多い）
           float densityThreshold = (layer == 0) ? 0.68 : 0.45;
           if (h.z > densityThreshold) {
             float radius = (layer == 0) ? 0.085 : 0.065;
             float core = smoothstep(radius, 0.0, dist);
             core = pow(core, 2.4);
 
-            // 大気の揺らぎによる星の瞬き（Twinkling）
             float twinkle = 0.72 + 0.28 * sin(time * (2.5 + h.x * 4.5) + h.y * 62.8);
 
-            // 星の色温度（青白いB型星 〜 太陽のような白黄星 〜 赤色巨星）
             vec3 starColor = mix(
               vec3(0.68, 0.82, 1.0),
               mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.76, 0.55), smoothstep(0.5, 1.0, h.y)),
@@ -654,23 +638,19 @@
         return (milkyWay + totalStars * starPower) * nightVisibility * horizonFade;
       }
 
-      // ★ 3Dモデル一切不要！解析的レイ・スフィア交差による「クレーター＆満ち欠けを持つ立体的な月」
       vec4 renderProceduralMoon(vec3 rayDir, vec3 moonDir, vec3 sunDir, float moonPhase) {
         if (moonDir.y <= -0.05) return vec4(0.0);
 
         float cosAngle = dot(rayDir, moonDir);
-        // 月の視半径（少し大きめに設定して美しい存在感を演出）
         float moonRadius = 0.036;
         float cosMax = cos(moonRadius);
 
-        // 月の周囲の淡いハロー（月暈）
         float halo = pow(max(cosAngle, 0.0), 180.0) * 0.28 * smoothstep(-0.04, 0.08, moonDir.y);
 
         if (cosAngle < cosMax) {
           return vec4(vec3(0.55, 0.68, 0.92) * halo, 0.0);
         }
 
-        // 球面上のローカル座標（法線）をレイトレーシングで厳密計算
         vec3 up = abs(moonDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 tangent = normalize(cross(up, moonDir));
         vec3 bitangent = cross(moonDir, tangent);
@@ -683,13 +663,11 @@
         float z = sqrt(max(1.0 - r2, 0.0));
         vec3 sphereNormal = normalize(tangent * discUv.x + bitangent * discUv.y + moonDir * z);
 
-        // 月面の「海の模様（Maria）」と「クレーター凹凸」を3Dノイズから合成
         vec3 moonSamplePos = sphereNormal * 42.0 + vec3(11.2, 5.4, 8.9);
         float maria = sampleNoise3D(moonSamplePos * 0.45) * 0.65 + sampleNoise3D(moonSamplePos * 1.1) * 0.35;
         float craters = sampleNoise3D(moonSamplePos * 3.4) * 0.6 + sampleNoise3D(moonSamplePos * 7.5) * 0.4;
         float albedo = mix(0.42, 0.95, smoothstep(0.32, 0.68, maria)) * (0.82 + 0.32 * craters);
 
-        // 満ち欠けの光源方向（moonPhase: 0=新月, 0.5=半月, 1.0=満月）
         float phaseAngle = (1.0 - moonPhase) * 3.14159265;
         vec3 localSun = normalize(
           tangent * sin(phaseAngle) +
@@ -697,15 +675,12 @@
           moonDir * cos(phaseAngle)
         );
 
-        // クレーターの法線摂動で陰影にリアルな凹凸をつける
         vec3 perturbedN = normalize(sphereNormal + (tangent * (craters - 0.5) + bitangent * (maria - 0.5)) * 0.28);
         float ndotl = dot(perturbedN, localSun);
         float lit = smoothstep(-0.04, 0.14, ndotl);
 
-        // 地球照（新月や三日月の時でも影の部分がほんのり青く見える現象）
         float earthshine = 0.045 * smoothstep(0.15, -0.1, sunDir.y);
 
-        // リム（縁）の自然な減光
         float limb = smoothstep(1.0, 0.88, sqrt(r2));
         vec3 moonCol = vec3(0.94, 0.96, 1.02) * albedo * (lit * 3.2 + earthshine) * limb;
         moonCol += vec3(0.55, 0.68, 0.92) * halo;
@@ -764,13 +739,12 @@
         float sunsetFactor = smoothstep(-0.09, 0.04, sunDir.y) * (1.0 - smoothstep(0.04, 0.32, sunDir.y));
         vec3 sunsetGlow = vec3(0.95, 0.42, 0.15) * pow(1.0 - zenithAngle, 3.0) * sunsetFactor * (0.45 + 0.55 * max(mu, 0.0));
 
-        // 月明かりによる夜空のレイリー散乱（深い群青色の夜空）
         float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * smoothstep(0.08, -0.12, sunDir.y);
         float moonMu = max(dot(dir, moonDir), 0.0);
-        vec3 nightZenith = vec3(0.006, 0.012, 0.028) + vec3(0.012, 0.024, 0.052) * moonVis;
-        vec3 nightHorizon = vec3(0.016, 0.032, 0.062) + vec3(0.025, 0.048, 0.088) * moonVis;
+        vec3 nightZenith = vec3(0.004, 0.009, 0.022) + vec3(0.008, 0.017, 0.038) * moonVis;
+        vec3 nightHorizon = vec3(0.011, 0.022, 0.044) + vec3(0.016, 0.032, 0.062) * moonVis;
         vec3 nightSky = mix(nightHorizon, nightZenith, pow(zenithAngle, 0.55));
-        nightSky += vec3(0.04, 0.07, 0.14) * pow(moonMu, 8.0) * moonVis;
+        nightSky += vec3(0.035, 0.065, 0.13) * pow(moonMu, 10.0) * moonVis;
 
         vec3 sky = (rayleighInscatter * 5.2 + mieInscatter * 1.8) * (sunTransmittance * 2.4 + 0.35) * dayFactor;
         sky += dayAmbient + sunsetGlow + nightSky;
@@ -838,11 +812,9 @@
       ) {
         vec3 skyColor = computePhysicalAtmosphere(rayDir, sunDir, moonDir, atmoDensity);
 
-        // 星空・天の川・立体的な月を背景天球に描画（雲の手前で雲に隠れる）
         if (includeCelestial && rayDir.y > -0.02) {
           vec3 stars = computeProceduralStarsAndMilkyWay(rayDir, sunDir, skyRot, time, starPower);
           vec4 moon = renderProceduralMoon(rayDir, moonDir, sunDir, moonPhase);
-          // 月の本体がある場所は背後の星を隠す
           skyColor += stars * (1.0 - moon.a) + moon.rgb;
         }
 
@@ -861,24 +833,25 @@
         float jitter = fract(dot(rayDir, vec3(12.9898, 78.233, 37.719))) * dt * 0.45;
         float t = tStart + jitter;
 
-        // 昼は太陽が、夜は月が雲を照らす（シルバーライニング）
         float isNight = smoothstep(0.05, -0.08, sunDir.y);
         vec3 activeLightDir = normalize(mix(sunDir, moonDir, isNight));
 
         float sunElev = max(sunDir.y, -0.1);
         vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
         vec3 sunLightColor = exp(-betaRayleigh * 1.15 * (atmoDensity / (max(sunElev, 0.0) + 0.14))) * 2.6 * smoothstep(-0.08, 0.08, sunDir.y);
-        vec3 moonLightColor = vec3(0.14, 0.22, 0.38) * smoothstep(-0.05, 0.15, moonDir.y) * (0.3 + 0.7 * moonPhase) * isNight;
+        vec3 moonLightColor = vec3(0.32, 0.52, 0.88) * smoothstep(-0.05, 0.15, moonDir.y) * (0.25 + 0.75 * moonPhase) * isNight;
         vec3 activeLightColor = sunLightColor + moonLightColor;
 
-        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, moonDir, atmoDensity) * 0.95;
+        vec3 dayAmbientSky = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, moonDir, atmoDensity) * 0.95;
+        vec3 nightAmbientSky = vec3(0.003, 0.007, 0.016) * smoothstep(-0.05, 0.25, moonDir.y);
+        vec3 ambientSkyColor = mix(dayAmbientSky, nightAmbientSky, isNight);
 
         float cosTheta = dot(rayDir, activeLightDir);
-        float g1 = 0.55;
+        float g1 = mix(0.55, 0.78, isNight);
         float g2 = -0.30;
         float hg1 = (1.0 - g1 * g1) / (4.0 * 3.14159 * pow(max(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 0.001), 1.5));
         float hg2 = (1.0 - g2 * g2) / (4.0 * 3.14159 * pow(max(1.0 + g2 * g2 - 2.0 * g2 * cosTheta, 0.001), 1.5));
-        float phase = mix(hg2, hg1, 0.72) * 2.6;
+        float phase = mix(hg2, hg1, 0.72) * mix(2.6, 4.4, isNight);
 
         float transmittance = 1.0;
         vec3 scatteredLight = vec3(0.0);
@@ -891,9 +864,10 @@
           if (sigma > 0.000001) {
             float lightTrans = computeCloudLightTransmittance(pos, activeLightDir, time, coverage, densityMult);
             float heightFrac = clamp((pos.y - cloudBottom) / (cloudTop - cloudBottom), 0.0, 1.0);
-            vec3 ambient = ambientSkyColor * mix(0.65, 1.15, heightFrac);
+            vec3 ambient = ambientSkyColor * mix(mix(0.65, 0.18, isNight), mix(1.15, 0.45, isNight), heightFrac);
 
-            vec3 luminance = ambient + activeLightColor * lightTrans * phase;
+            float moonCone = mix(1.0, pow(max(dot(normalize(pos - rayOrigin), moonDir), 0.0), 2.5) * 2.2 + 0.12, isNight);
+            vec3 luminance = ambient + activeLightColor * lightTrans * phase * moonCone;
             float stepTrans = exp(-sigma * dt);
 
             scatteredLight += transmittance * luminance * (1.0 - stepTrans);
@@ -902,7 +876,10 @@
           t += dt;
         }
 
-        vec3 cloudCol = skyColor * transmittance + scatteredLight;
+        // 夜は雲が暗く沈み込み、月で照らされた部分だけ明るく見えるように合成
+        vec3 nightDarkCloudBase = vec3(0.004, 0.009, 0.020);
+        vec3 effectiveSkyBehindCloud = mix(skyColor, nightDarkCloudBase, isNight * 0.85);
+        vec3 cloudCol = effectiveSkyBehindCloud * transmittance + scatteredLight;
         float horizonBlend = smoothstep(0.012, 0.22, rayDir.y);
         return mix(skyColor, cloudCol, horizonBlend);
       }
@@ -1385,14 +1362,12 @@
 
           vec3 color = mix(waterBody, skyReflection, fresnel);
 
-          // 太陽のスペキュラ反射（昼・夕暮れ）
           float specBroad = ggxSpecular(N, V, L, 0.14);
           float specSharp = ggxSpecular(N, V, L, 0.032);
           vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
           vec3 sunSpecCol = exp(-betaRayleigh * 1.15 * (uAtmoDensity / (max(L.y, 0.0) + 0.14))) * 2.2;
           color += sunSpecCol * (specBroad * 0.25 + specSharp * 1.4) * smoothstep(-0.02, 0.05, L.y);
 
-          // ★ 月明かりのムーンロード（月光の道）スペキュラ反射
           float moonSpecBroad = ggxSpecular(N, V, M, 0.16);
           float moonSpecSharp = ggxSpecular(N, V, M, 0.042);
           vec3 moonSpecCol = vec3(0.55, 0.72, 0.98) * (0.35 + 0.65 * uMoonPhase) * 0.72;
@@ -1694,7 +1669,6 @@
       lastTime = elapsed;
       uniforms.uTime.value = elapsed;
 
-      // 24時間昼夜サイクル進行
       if (params.dayNightCycle) {
         params.timeOfDay = (params.timeOfDay + dt * params.cycleSpeed) % 24.0;
         updateCelestialBodies();
