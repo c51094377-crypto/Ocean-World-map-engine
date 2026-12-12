@@ -181,7 +181,15 @@
       camZ: 40,
       targetX: 0,
       targetY: 2.5,
-      targetZ: 0
+      targetZ: 0,
+      engineDpr: 1.5,
+      engineToneMapping: 'aces',
+      engineExposure: 1.05,
+      engineFov: 55,
+      enginePanoInterval: 3,
+      engineEnableRotate: true,
+      engineEnablePan: true,
+      engineEnableZoom: true
     };
 
     function parseStateFromURL() {
@@ -229,6 +237,15 @@
       params.targetX = num('tx', params.targetX);
       params.targetY = num('ty', params.targetY);
       params.targetZ = num('tz', params.targetZ);
+
+      params.engineDpr = num('dpr', params.engineDpr);
+      if (p.has('tm')) params.engineToneMapping = p.get('tm').toLowerCase();
+      params.engineExposure = num('exp', params.engineExposure);
+      params.engineFov = num('fov', params.engineFov);
+      params.enginePanoInterval = Math.max(1, Math.round(num('pano', params.enginePanoInterval)));
+      if (p.has('rotate')) params.engineEnableRotate = p.get('rotate') !== '0' && p.get('rotate') !== 'false';
+      if (p.has('pan')) params.engineEnablePan = p.get('pan') !== '0' && p.get('pan') !== 'false';
+      if (p.has('zoom')) params.engineEnableZoom = p.get('zoom') !== '0' && p.get('zoom') !== 'false';
     }
 
     parseStateFromURL();
@@ -267,6 +284,14 @@
       p.set('tx', controls.target.x.toFixed(2));
       p.set('ty', controls.target.y.toFixed(2));
       p.set('tz', controls.target.z.toFixed(2));
+      p.set('dpr', params.engineDpr.toFixed(2));
+      p.set('tm', params.engineToneMapping);
+      p.set('exp', params.engineExposure.toFixed(2));
+      p.set('fov', params.engineFov.toFixed(1));
+      p.set('pano', String(params.enginePanoInterval));
+      if (!params.engineEnableRotate) p.set('rotate', '0');
+      if (!params.engineEnablePan) p.set('pan', '0');
+      if (!params.engineEnableZoom) p.set('zoom', '0');
       return p.toString();
     }
 
@@ -436,7 +461,7 @@
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(
-      55,
+      params.engineFov,
       window.innerWidth / window.innerHeight,
       0.03,
       4500
@@ -449,9 +474,9 @@
       depth: true
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, params.engineDpr));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = params.engineExposure;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -462,12 +487,36 @@
     controls.minDistance = 1.0;
     controls.maxDistance = 350.0;
 
+    function applyEngineSettingsFromParams() {
+      camera.fov = THREE.MathUtils.clamp(params.engineFov, 20, 120);
+      camera.updateProjectionMatrix();
+
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, Math.max(0.25, params.engineDpr)));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+
+      const toneMapDict = {
+        none: THREE.NoToneMapping,
+        linear: THREE.LinearToneMapping,
+        reinhard: THREE.ReinhardToneMapping,
+        cineon: THREE.CineonToneMapping,
+        aces: THREE.ACESFilmicToneMapping,
+        agx: THREE.AgXToneMapping || THREE.ACESFilmicToneMapping
+      };
+      renderer.toneMapping = toneMapDict[params.engineToneMapping] ?? THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = Math.max(0.05, params.engineExposure);
+
+      controls.enableRotate = params.engineEnableRotate;
+      controls.enablePan = params.engineEnablePan;
+      controls.enableZoom = params.engineEnableZoom;
+    }
+
     function applyCameraFromParams() {
       camera.position.set(params.camX, params.camY, params.camZ);
       controls.target.set(params.targetX, params.targetY, params.targetZ);
       camera.lookAt(controls.target);
       controls.update();
     }
+    applyEngineSettingsFromParams();
     applyCameraFromParams();
 
     controls.addEventListener('change', () => syncStateToURL(false));
@@ -876,7 +925,6 @@
           t += dt;
         }
 
-        // 夜は雲が暗く沈み込み、月で照らされた部分だけ明るく見えるように合成
         vec3 nightDarkCloudBase = vec3(0.004, 0.009, 0.020);
         vec3 effectiveSkyBehindCloud = mix(skyColor, nightDarkCloudBase, isNight * 0.85);
         vec3 cloudCol = effectiveSkyBehindCloud * transmittance + scatteredLight;
@@ -1505,12 +1553,12 @@
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 170);
       } else if (tier === 'Medium') {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.35));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, params.engineDpr));
         uniforms.uCloudSteps.value = 24;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 230);
       } else {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, Math.max(params.engineDpr, 1.8)));
         uniforms.uCloudSteps.value = 30;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 320);
@@ -1632,10 +1680,21 @@
       syncStateToURL(true);
     }}, 'surface').name('海上に戻る');
 
+    const engineFolder = gui.addFolder('Render Engine URL');
+    engineFolder.add(params, 'engineDpr', 0.5, 2.5, 0.05).name('解像度倍率上限 (dpr)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
+    engineFolder.add(params, 'engineToneMapping', ['aces', 'agx', 'cineon', 'reinhard', 'linear', 'none']).name('トーンマッピング (tm)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
+    engineFolder.add(params, 'engineExposure', 0.2, 2.5, 0.05).name('露光量 (exp)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
+    engineFolder.add(params, 'engineFov', 25, 105, 1).name('視野角 FOV (fov)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
+    engineFolder.add(params, 'enginePanoInterval', 1, 10, 1).name('反射更新間隔 (pano)').onChange(() => { syncStateToURL(false); });
+    engineFolder.add(params, 'engineEnableRotate').name('回転操作 (rotate)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
+    engineFolder.add(params, 'engineEnablePan').name('移動操作 (pan)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
+    engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
+
     window.addEventListener('hashchange', () => {
       isApplyingFromURL = true;
       parseStateFromURL();
       syncAllUniformsFromParams();
+      applyEngineSettingsFromParams();
       applyCameraFromParams();
       if (params.quality !== 'Auto') setRenderTier(params.quality);
       setUiVisibility(params.uiHidden);
@@ -1688,7 +1747,7 @@
 
       controls.update();
 
-      if (frameCount % 3 === 0) {
+      if (frameCount % params.enginePanoInterval === 0) {
         renderer.setRenderTarget(skyPanoRT);
         renderer.render(panoScene, panoCamera);
         renderer.setRenderTarget(null);
