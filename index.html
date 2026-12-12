@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Photorealistic Ocean, Volumetric Clouds & Audio Engine</title>
+  <title>Photorealistic Ocean, Day-Night Cycle, Celestial & Audio Engine</title>
   <style>
     * {
       margin: 0;
@@ -104,7 +104,7 @@
 <body>
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>PHOTOREALISTIC OCEAN, CLOUDS & AUDIO ENGINE</strong> <span id="fps-counter"></span><br />
+    <strong>PHOTOREALISTIC OCEAN, CELESTIAL & AUDIO ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span><br />
     左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム
   </div>
   <button id="show-ui-btn">UIを表示</button>
@@ -129,17 +129,19 @@
     // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン
     // ==========================================
     const scenePresets = {
-      '南国の快晴': { sunElevation: 38, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
-      '黄金の夕暮れ': { sunElevation: 4.5, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
-      '嵐の外洋・激浪': { sunElevation: 14, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
-      '静かな月夜': { sunElevation: -2.0, sunAzimuth: 215, atmosphereDensity: 1.0, cloudCoverage: 0.36, cloudDensity: 1.0, windSpeed: 0.65, waveHeight: 0.55, choppiness: 0.9, collisionFoam: 0.6, waterClarity: 0.8 }
+      '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
+      '黄金の夕暮れ': { timeOfDay: 17.65, dayNightCycle: false, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
+      '満天の星と月夜': { timeOfDay: 22.4, dayNightCycle: false, sunAzimuth: 215, atmosphereDensity: 0.95, cloudCoverage: 0.34, cloudDensity: 1.05, windSpeed: 0.72, waveHeight: 0.65, choppiness: 1.05, collisionFoam: 0.75, waterClarity: 0.85 },
+      '嵐の外洋・激浪': { timeOfDay: 15.2, dayNightCycle: false, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
+      '24時間タイムラプス': { timeOfDay: 16.5, dayNightCycle: true, cycleSpeed: 0.35, sunAzimuth: 215, atmosphereDensity: 1.05, cloudCoverage: 0.45, cloudDensity: 1.2, windSpeed: 1.1, waveHeight: 0.95, choppiness: 1.35, collisionFoam: 1.1, waterClarity: 0.85 }
     };
 
     const presetAliases = {
       tropical: '南国の快晴',
       sunset: '黄金の夕暮れ',
+      night: '満天の星と月夜',
       storm: '嵐の外洋・激浪',
-      night: '静かな月夜'
+      timelapse: '24時間タイムラプス'
     };
 
     function getCombinedUrlParams() {
@@ -158,10 +160,14 @@
       autoFly: false,
       uiHidden: false,
       soundVolume: 0.70,
-      sunElevation: 24.0,
+      timeOfDay: 16.2,       // 0.0 〜 24.0 時間
+      dayNightCycle: false,  // 自動昼夜サイクル
+      cycleSpeed: 0.25,      // 1秒あたりのゲーム内時間(時間)
       sunAzimuth: 215.0,
+      moonPhase: 0.88,       // 0.0(新月) 〜 1.0(満月)
+      starIntensity: 1.15,
       atmosphereDensity: 1.0,
-      cloudCoverage: 0.46,
+      cloudCoverage: 0.44,
       cloudDensity: 1.25,
       cloudSpeed: 1.0,
       windSpeed: 1.15,
@@ -186,7 +192,6 @@
         return Number.isFinite(v) ? v : fallback;
       };
 
-      // プリセット指定があれば先にベースとして適用
       if (p.has('preset')) {
         const rawPreset = p.get('preset');
         const resolvedName = presetAliases[rawPreset.toLowerCase()] || rawPreset;
@@ -199,10 +204,14 @@
       if (p.has('q')) params.quality = p.get('q');
       if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
       if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
+      if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
 
       params.soundVolume = num('vol', params.soundVolume);
-      params.sunElevation = num('sun', params.sunElevation);
+      params.timeOfDay = num('time', params.timeOfDay);
+      params.cycleSpeed = num('cspeed2', params.cycleSpeed);
       params.sunAzimuth = num('az', params.sunAzimuth);
+      params.moonPhase = num('mphase', params.moonPhase);
+      params.starIntensity = num('stars', params.starIntensity);
       params.atmosphereDensity = num('atmo', params.atmosphereDensity);
       params.cloudCoverage = num('cloud', params.cloudCoverage);
       params.cloudDensity = num('cdens', params.cloudDensity);
@@ -236,9 +245,12 @@
       p.set('q', params.quality);
       if (params.autoFly) p.set('fly', '1');
       if (params.uiHidden) p.set('ui', '0');
-      p.set('vol', params.soundVolume.toFixed(2));
-      p.set('sun', params.sunElevation.toFixed(1));
+      if (params.dayNightCycle) p.set('cycle', '1');
+      p.set('time', params.timeOfDay.toFixed(2));
       p.set('az', Math.round(params.sunAzimuth));
+      p.set('mphase', params.moonPhase.toFixed(2));
+      p.set('stars', params.starIntensity.toFixed(2));
+      p.set('vol', params.soundVolume.toFixed(2));
       p.set('atmo', params.atmosphereDensity.toFixed(2));
       p.set('cloud', params.cloudCoverage.toFixed(2));
       p.set('cdens', params.cloudDensity.toFixed(2));
@@ -263,7 +275,6 @@
       clearTimeout(urlSyncTimer);
       const write = () => {
         const hashStr = buildStateHashString();
-        // Safari/GitHub Pagesでも確実に動作するハッシュベース同期
         try {
           window.history.replaceState(null, '', `${window.location.pathname}#${hashStr}`);
         } catch (e) {
@@ -271,7 +282,7 @@
         }
       };
       if (immediate) write();
-      else urlSyncTimer = setTimeout(write, 180);
+      else urlSyncTimer = setTimeout(write, 200);
     }
 
     // ==========================================
@@ -451,7 +462,6 @@
     controls.minDistance = 1.0;
     controls.maxDistance = 350.0;
 
-    // URLから読み込んだカメラ位置と視線を強制適用（OrbitControlsの初期上書きを防止）
     function applyCameraFromParams() {
       camera.position.set(params.camX, params.camY, params.camZ);
       controls.target.set(params.targetX, params.targetY, params.targetZ);
@@ -485,11 +495,15 @@
     const noise3DTex = createSmoothNoise3DTexture(64);
 
     // ==========================================
-    // 5. ユニフォーム定義
+    // 5. ユニフォーム定義＆24時間天体軌道計算（太陽＆月）
     // ==========================================
     const uniforms = {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3() },
+      uMoonDir: { value: new THREE.Vector3() },
+      uMoonPhase: { value: params.moonPhase },
+      uStarIntensity: { value: params.starIntensity },
+      uSkyRotation: { value: 0.0 },
       uNoise3D: { value: noise3DTex },
       uAtmoDensity: { value: params.atmosphereDensity },
       uCloudCoverage: { value: params.cloudCoverage },
@@ -511,21 +525,193 @@
       uScatterColor: { value: new THREE.Color(0x149e9a) }
     };
 
-    function updateSunDirection() {
-      const phi = THREE.MathUtils.degToRad(90 - params.sunElevation);
-      const theta = THREE.MathUtils.degToRad(params.sunAzimuth);
-      uniforms.uSunDir.value.setFromSphericalCoords(1, phi, theta).normalize();
+    const clockDisplayEl = document.getElementById('clock-display');
+
+    function updateCelestialBodies() {
+      // 24時間(0〜24)を太陽の公転角へ変換（6:00日の出、12:00南中、18:00日の入り、0:00真夜中）
+      const hourAngle = ((params.timeOfDay - 6.0) / 24.0) * Math.PI * 2.0;
+      const maxElevationRad = THREE.MathUtils.degToRad(62.0);
+      const sunY = Math.sin(hourAngle) * Math.sin(maxElevationRad);
+      const horizRadius = Math.sqrt(Math.max(1.0 - sunY * sunY, 0.0001));
+
+      const azRad = THREE.MathUtils.degToRad(params.sunAzimuth) + Math.cos(hourAngle) * 0.45;
+      uniforms.uSunDir.value.set(
+        Math.cos(azRad) * horizRadius,
+        sunY,
+        Math.sin(azRad) * horizRadius
+      ).normalize();
+
+      // 月は太陽のほぼ反対側（少し軌道傾斜をつけて美しい位置に昇る）
+      const moonHourAngle = hourAngle + Math.PI + 0.18;
+      const moonY = Math.sin(moonHourAngle) * THREE.MathUtils.degToRad(48.0);
+      const moonHoriz = Math.sqrt(Math.max(1.0 - moonY * moonY, 0.0001));
+      const moonAz = azRad + Math.PI - 0.12;
+      uniforms.uMoonDir.value.set(
+        Math.cos(moonAz) * moonHoriz,
+        moonY,
+        Math.sin(moonAz) * moonHoriz
+      ).normalize();
+
+      // 星空の日周運動（地球の自転に合わせて回転）
+      uniforms.uSkyRotation.value = (params.timeOfDay / 24.0) * Math.PI * 2.0;
+      uniforms.uMoonPhase.value = params.moonPhase;
+      uniforms.uStarIntensity.value = params.starIntensity;
+
+      const hh = Math.floor(params.timeOfDay) % 24;
+      const mm = Math.floor((params.timeOfDay % 1) * 60);
+      clockDisplayEl.textContent = `| 🕒 ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
     }
-    updateSunDirection();
+    updateCelestialBodies();
 
     // ==========================================
-    // 6. 共通GLSL（物理大気散乱・雄大で自然な積雲シェーダー）
+    // 6. 共通GLSL（物理大気・3Dボロノイ星空・天の川・レイトレーシング月・積雲）
     // ==========================================
     const commonGLSL = /* glsl */ `
       uniform sampler3D uNoise3D;
 
       float sampleNoise3D(vec3 p) {
         return texture(uNoise3D, p * 0.015625).r;
+      }
+
+      // 3D空間ハッシュ（ポリゴン不要の星空・銀河生成用）
+      vec3 hash33(vec3 p) {
+        p = vec3(
+          dot(p, vec3(127.1, 311.7, 74.7)),
+          dot(p, vec3(269.5, 183.3, 246.1)),
+          dot(p, vec3(113.5, 271.9, 124.6))
+        );
+        return fract(sin(p) * 43758.5453123);
+      }
+
+      // Y軸回転
+      vec3 rotateY(vec3 v, float angle) {
+        float c = cos(angle);
+        float s = sin(angle);
+        return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+      }
+
+      // ★ プロシージャル天の川＆瞬く3D星空（テクスチャ・モデル一切不要）
+      vec3 computeProceduralStarsAndMilkyWay(vec3 rayDir, vec3 sunDir, float skyRot, float time, float starPower) {
+        if (rayDir.y <= -0.02 || starPower <= 0.01) return vec3(0.0);
+
+        // 太陽が沈むにつれて星が見え始める（トワイライト遷移）
+        float nightVisibility = smoothstep(0.08, -0.14, sunDir.y);
+        if (nightVisibility <= 0.001) return vec3(0.0);
+
+        // 地平線付近の大気減衰
+        float horizonFade = smoothstep(0.0, 0.18, rayDir.y);
+
+        // 天球を地球の自転に合わせて回転
+        vec3 astroDir = rotateY(rayDir, skyRot);
+        // 銀河座標系へ傾斜
+        vec3 galDir = normalize(vec3(
+          astroDir.x * 0.82 - astroDir.y * 0.57,
+          astroDir.x * 0.57 + astroDir.y * 0.82,
+          astroDir.z
+        ));
+
+        // 1. 天の川（Milky Way）の淡い光の帯と暗黒星雲
+        float band = exp(-pow(galDir.y * 4.2, 2.0));
+        float mwCloud = sampleNoise3D(galDir * 32.0) * 0.6 + sampleNoise3D(galDir * 78.0) * 0.4;
+        float dustLane = smoothstep(0.35, 0.72, sampleNoise3D(galDir * 52.0 + vec3(4.1, 1.7, 2.3)));
+        vec3 milkyWay = mix(vec3(0.08, 0.14, 0.28), vec3(0.24, 0.30, 0.45), mwCloud) * band * (1.0 - dustLane * 0.65) * 0.55;
+
+        // 2. 2層構造の3Dボロノイ星空（1等星〜微光星まで）
+        vec3 totalStars = vec3(0.0);
+        for (int layer = 0; layer < 2; layer++) {
+          float scale = (layer == 0) ? 55.0 : 125.0;
+          vec3 p = astroDir * scale;
+          vec3 id = floor(p);
+          vec3 f = fract(p);
+
+          vec3 h = hash33(id + float(layer) * 19.3);
+          // セルの中心付近にランダムオフセットで星を配置
+          vec3 starPos = 0.2 + 0.6 * h;
+          float dist = length(f - starPos);
+
+          // 星の出現確率（明るい星は少なく、微光星は多い）
+          float densityThreshold = (layer == 0) ? 0.68 : 0.45;
+          if (h.z > densityThreshold) {
+            float radius = (layer == 0) ? 0.085 : 0.065;
+            float core = smoothstep(radius, 0.0, dist);
+            core = pow(core, 2.4);
+
+            // 大気の揺らぎによる星の瞬き（Twinkling）
+            float twinkle = 0.72 + 0.28 * sin(time * (2.5 + h.x * 4.5) + h.y * 62.8);
+
+            // 星の色温度（青白いB型星 〜 太陽のような白黄星 〜 赤色巨星）
+            vec3 starColor = mix(
+              vec3(0.68, 0.82, 1.0),
+              mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.76, 0.55), smoothstep(0.5, 1.0, h.y)),
+              h.x
+            );
+
+            float mag = ((layer == 0) ? 2.4 : 1.05) * pow((h.z - densityThreshold) / (1.0 - densityThreshold), 1.4);
+            totalStars += starColor * core * mag * twinkle;
+          }
+        }
+
+        return (milkyWay + totalStars * starPower) * nightVisibility * horizonFade;
+      }
+
+      // ★ 3Dモデル一切不要！解析的レイ・スフィア交差による「クレーター＆満ち欠けを持つ立体的な月」
+      vec4 renderProceduralMoon(vec3 rayDir, vec3 moonDir, vec3 sunDir, float moonPhase) {
+        if (moonDir.y <= -0.05) return vec4(0.0);
+
+        float cosAngle = dot(rayDir, moonDir);
+        // 月の視半径（少し大きめに設定して美しい存在感を演出）
+        float moonRadius = 0.036;
+        float cosMax = cos(moonRadius);
+
+        // 月の周囲の淡いハロー（月暈）
+        float halo = pow(max(cosAngle, 0.0), 180.0) * 0.28 * smoothstep(-0.04, 0.08, moonDir.y);
+
+        if (cosAngle < cosMax) {
+          return vec4(vec3(0.55, 0.68, 0.92) * halo, 0.0);
+        }
+
+        // 球面上のローカル座標（法線）をレイトレーシングで厳密計算
+        vec3 up = abs(moonDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 tangent = normalize(cross(up, moonDir));
+        vec3 bitangent = cross(moonDir, tangent);
+
+        float sinTheta = sqrt(max(1.0 - cosAngle * cosAngle, 0.0));
+        vec2 discUv = vec2(dot(rayDir, tangent), dot(rayDir, bitangent)) / sin(moonRadius);
+        float r2 = dot(discUv, discUv);
+        if (r2 > 1.0) return vec4(vec3(0.55, 0.68, 0.92) * halo, 0.0);
+
+        float z = sqrt(max(1.0 - r2, 0.0));
+        vec3 sphereNormal = normalize(tangent * discUv.x + bitangent * discUv.y + moonDir * z);
+
+        // 月面の「海の模様（Maria）」と「クレーター凹凸」を3Dノイズから合成
+        vec3 moonSamplePos = sphereNormal * 42.0 + vec3(11.2, 5.4, 8.9);
+        float maria = sampleNoise3D(moonSamplePos * 0.45) * 0.65 + sampleNoise3D(moonSamplePos * 1.1) * 0.35;
+        float craters = sampleNoise3D(moonSamplePos * 3.4) * 0.6 + sampleNoise3D(moonSamplePos * 7.5) * 0.4;
+        float albedo = mix(0.42, 0.95, smoothstep(0.32, 0.68, maria)) * (0.82 + 0.32 * craters);
+
+        // 満ち欠けの光源方向（moonPhase: 0=新月, 0.5=半月, 1.0=満月）
+        float phaseAngle = (1.0 - moonPhase) * 3.14159265;
+        vec3 localSun = normalize(
+          tangent * sin(phaseAngle) +
+          bitangent * (sin(phaseAngle) * 0.22) +
+          moonDir * cos(phaseAngle)
+        );
+
+        // クレーターの法線摂動で陰影にリアルな凹凸をつける
+        vec3 perturbedN = normalize(sphereNormal + (tangent * (craters - 0.5) + bitangent * (maria - 0.5)) * 0.28);
+        float ndotl = dot(perturbedN, localSun);
+        float lit = smoothstep(-0.04, 0.14, ndotl);
+
+        // 地球照（新月や三日月の時でも影の部分がほんのり青く見える現象）
+        float earthshine = 0.045 * smoothstep(0.15, -0.1, sunDir.y);
+
+        // リム（縁）の自然な減光
+        float limb = smoothstep(1.0, 0.88, sqrt(r2));
+        vec3 moonCol = vec3(0.94, 0.96, 1.02) * albedo * (lit * 3.2 + earthshine) * limb;
+        moonCol += vec3(0.55, 0.68, 0.92) * halo;
+
+        float horizonFade = smoothstep(-0.03, 0.06, moonDir.y);
+        return vec4(moonCol * horizonFade, limb * horizonFade);
       }
 
       float naturalCumulusFbm(vec3 p) {
@@ -545,7 +731,7 @@
         return shape;
       }
 
-      vec3 computePhysicalAtmosphere(vec3 rayDir, vec3 sunDir, float atmoDensity) {
+      vec3 computePhysicalAtmosphere(vec3 rayDir, vec3 sunDir, vec3 moonDir, float atmoDensity) {
         vec3 dir = normalize(vec3(rayDir.x, max(rayDir.y, -0.02), rayDir.z));
         float mu = clamp(dot(dir, sunDir), -1.0, 1.0);
 
@@ -575,10 +761,16 @@
         vec3 horizonDayBase = vec3(0.56, 0.79, 0.95);
         vec3 dayAmbient = mix(horizonDayBase, zenithDayBase, pow(zenithAngle, 0.55)) * highSunFactor * 0.85;
 
-        float sunsetFactor = smoothstep(-0.08, 0.05, sunDir.y) * (1.0 - smoothstep(0.05, 0.35, sunDir.y));
+        float sunsetFactor = smoothstep(-0.09, 0.04, sunDir.y) * (1.0 - smoothstep(0.04, 0.32, sunDir.y));
         vec3 sunsetGlow = vec3(0.95, 0.42, 0.15) * pow(1.0 - zenithAngle, 3.0) * sunsetFactor * (0.45 + 0.55 * max(mu, 0.0));
 
-        vec3 nightSky = mix(vec3(0.02, 0.04, 0.08), vec3(0.008, 0.015, 0.032), pow(zenithAngle, 0.6));
+        // 月明かりによる夜空のレイリー散乱（深い群青色の夜空）
+        float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * smoothstep(0.08, -0.12, sunDir.y);
+        float moonMu = max(dot(dir, moonDir), 0.0);
+        vec3 nightZenith = vec3(0.006, 0.012, 0.028) + vec3(0.012, 0.024, 0.052) * moonVis;
+        vec3 nightHorizon = vec3(0.016, 0.032, 0.062) + vec3(0.025, 0.048, 0.088) * moonVis;
+        vec3 nightSky = mix(nightHorizon, nightZenith, pow(zenithAngle, 0.55));
+        nightSky += vec3(0.04, 0.07, 0.14) * pow(moonMu, 8.0) * moonVis;
 
         vec3 sky = (rayleighInscatter * 5.2 + mieInscatter * 1.8) * (sunTransmittance * 2.4 + 0.35) * dayFactor;
         sky += dayAmbient + sunsetGlow + nightSky;
@@ -614,12 +806,12 @@
         return d * densityMult * 0.0022;
       }
 
-      float computeCloudLightTransmittance(vec3 pos, vec3 sunDir, float time, float coverage, float densityMult) {
+      float computeCloudLightTransmittance(vec3 pos, vec3 activeLightDir, float time, float coverage, float densityMult) {
         float opticalDepth = 0.0;
         float stepSize = 260.0;
         vec3 p = pos;
         for (int i = 0; i < 3; i++) {
-          p += sunDir * stepSize;
+          p += activeLightDir * stepSize;
           opticalDepth += sampleCloudDensity(p, time, coverage, densityMult) * stepSize;
           stepSize *= 1.5;
         }
@@ -629,8 +821,30 @@
         return max(primary * powder, secondary);
       }
 
-      vec3 renderAtmosphereAndClouds(vec3 rayOrigin, vec3 rayDir, vec3 sunDir, float time, float atmoDensity, float coverage, float densityMult, int maxSteps) {
-        vec3 skyColor = computePhysicalAtmosphere(rayDir, sunDir, atmoDensity);
+      vec3 renderAtmosphereAndClouds(
+        vec3 rayOrigin,
+        vec3 rayDir,
+        vec3 sunDir,
+        vec3 moonDir,
+        float moonPhase,
+        float skyRot,
+        float starPower,
+        float time,
+        float atmoDensity,
+        float coverage,
+        float densityMult,
+        int maxSteps,
+        bool includeCelestial
+      ) {
+        vec3 skyColor = computePhysicalAtmosphere(rayDir, sunDir, moonDir, atmoDensity);
+
+        // 星空・天の川・立体的な月を背景天球に描画（雲の手前で雲に隠れる）
+        if (includeCelestial && rayDir.y > -0.02) {
+          vec3 stars = computeProceduralStarsAndMilkyWay(rayDir, sunDir, skyRot, time, starPower);
+          vec4 moon = renderProceduralMoon(rayDir, moonDir, sunDir, moonPhase);
+          // 月の本体がある場所は背後の星を隠す
+          skyColor += stars * (1.0 - moon.a) + moon.rgb;
+        }
 
         if (rayDir.y <= 0.012 || coverage <= 0.02 || densityMult <= 0.01) {
           return skyColor;
@@ -647,12 +861,19 @@
         float jitter = fract(dot(rayDir, vec3(12.9898, 78.233, 37.719))) * dt * 0.45;
         float t = tStart + jitter;
 
+        // 昼は太陽が、夜は月が雲を照らす（シルバーライニング）
+        float isNight = smoothstep(0.05, -0.08, sunDir.y);
+        vec3 activeLightDir = normalize(mix(sunDir, moonDir, isNight));
+
         float sunElev = max(sunDir.y, -0.1);
         vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
         vec3 sunLightColor = exp(-betaRayleigh * 1.15 * (atmoDensity / (max(sunElev, 0.0) + 0.14))) * 2.6 * smoothstep(-0.08, 0.08, sunDir.y);
-        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, atmoDensity) * 0.95;
+        vec3 moonLightColor = vec3(0.14, 0.22, 0.38) * smoothstep(-0.05, 0.15, moonDir.y) * (0.3 + 0.7 * moonPhase) * isNight;
+        vec3 activeLightColor = sunLightColor + moonLightColor;
 
-        float cosTheta = dot(rayDir, sunDir);
+        vec3 ambientSkyColor = computePhysicalAtmosphere(vec3(0.0, 0.85, 0.0), sunDir, moonDir, atmoDensity) * 0.95;
+
+        float cosTheta = dot(rayDir, activeLightDir);
         float g1 = 0.55;
         float g2 = -0.30;
         float hg1 = (1.0 - g1 * g1) / (4.0 * 3.14159 * pow(max(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 0.001), 1.5));
@@ -668,11 +889,11 @@
           float sigma = sampleCloudDensity(pos, time, coverage, densityMult);
 
           if (sigma > 0.000001) {
-            float lightTrans = computeCloudLightTransmittance(pos, sunDir, time, coverage, densityMult);
+            float lightTrans = computeCloudLightTransmittance(pos, activeLightDir, time, coverage, densityMult);
             float heightFrac = clamp((pos.y - cloudBottom) / (cloudTop - cloudBottom), 0.0, 1.0);
             vec3 ambient = ambientSkyColor * mix(0.65, 1.15, heightFrac);
 
-            vec3 luminance = ambient + sunLightColor * lightTrans * phase;
+            vec3 luminance = ambient + activeLightColor * lightTrans * phase;
             float stepTrans = exp(-sigma * dt);
 
             scatteredLight += transmittance * luminance * (1.0 - stepTrans);
@@ -686,8 +907,11 @@
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
-      vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, float depth, float clarity, float time, float godRayPower) {
+      vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, vec3 moonDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
+        float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * 0.28 * (1.0 - sunVis);
+        float lightLevel = max(sunVis, moonVis);
+
         float depthAtten = exp(-max(depth, 0.0) * (0.042 / max(clarity, 0.25)));
 
         float upFactor = clamp(rayDir.y * 0.5 + 0.5, 0.0, 1.0);
@@ -697,12 +921,13 @@
 
         vec3 waterCol = mix(abyssColor, midWaterColor, smoothstep(0.0, 0.55, upFactor));
         waterCol = mix(waterCol, zenithWaterColor, smoothstep(0.55, 1.0, upFactor));
-        waterCol *= (0.20 + 0.80 * sunVis) * depthAtten;
+        waterCol *= (0.14 + 0.86 * lightLevel) * depthAtten;
 
-        float sunAlign = max(dot(rayDir, normalize(sunDir + vec3(0.0, 0.35, 0.0))), 0.0);
-        waterCol += vec3(0.08, 0.34, 0.44) * pow(sunAlign, 6.0) * 0.45 * sunVis * depthAtten;
+        vec3 primaryDir = mix(moonDir, sunDir, sunVis);
+        float sunAlign = max(dot(rayDir, normalize(primaryDir + vec3(0.0, 0.35, 0.0))), 0.0);
+        waterCol += vec3(0.08, 0.34, 0.44) * pow(sunAlign, 6.0) * 0.45 * lightLevel * depthAtten;
 
-        if (rayDir.y > -0.2 && godRayPower > 0.01) {
+        if (rayDir.y > -0.2 && godRayPower > 0.01 && lightLevel > 0.05) {
           vec2 rayUv = rayDir.xz / (max(rayDir.y, 0.0) + 0.45);
           float angle = atan(rayUv.y, rayUv.x);
           float r1 = sin(angle * 7.0 + time * 0.6 + rayUv.x * 1.5);
@@ -710,7 +935,7 @@
           float r3 = sin(angle * 23.0 + time * 0.8);
           float rays = pow(clamp((r1 * 0.4 + r2 * 0.35 + r3 * 0.25) * 0.5 + 0.5, 0.0, 1.0), 3.5);
           float rayMask = smoothstep(-0.15, 0.45, rayDir.y) * smoothstep(0.1, 0.9, sunAlign);
-          waterCol += vec3(0.12, 0.45, 0.54) * rays * rayMask * 0.45 * godRayPower * sunVis * depthAtten;
+          waterCol += vec3(0.12, 0.45, 0.54) * rays * rayMask * 0.45 * godRayPower * lightLevel * depthAtten;
         }
 
         return waterCol;
@@ -718,7 +943,7 @@
     `;
 
     // ==========================================
-    // 7. 2Dパノラマスカイバッファ（環境反射用）
+    // 7. 2Dパノラマスカイバッファ（環境反射用：星空と月も海面に反射！）
     // ==========================================
     const skyPanoRT = new THREE.WebGLRenderTarget(256, 128, {
       format: THREE.RGBAFormat,
@@ -736,6 +961,10 @@
       depthTest: false,
       uniforms: {
         uSunDir: uniforms.uSunDir,
+        uMoonDir: uniforms.uMoonDir,
+        uMoonPhase: uniforms.uMoonPhase,
+        uSkyRotation: uniforms.uSkyRotation,
+        uStarIntensity: uniforms.uStarIntensity,
         uNoise3D: uniforms.uNoise3D,
         uTime: uniforms.uTime,
         uAtmoDensity: uniforms.uAtmoDensity,
@@ -752,6 +981,10 @@
       `,
       fragmentShader: /* glsl */ `
         uniform vec3 uSunDir;
+        uniform vec3 uMoonDir;
+        uniform float uMoonPhase;
+        uniform float uSkyRotation;
+        uniform float uStarIntensity;
         uniform float uTime;
         uniform float uAtmoDensity;
         uniform float uCloudCoverage;
@@ -769,7 +1002,8 @@
             cos(theta) * sin(phi)
           );
           vec3 col = renderAtmosphereAndClouds(
-            vec3(0.0, 10.0, 0.0), dir, uSunDir, uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 12
+            vec3(0.0, 10.0, 0.0), dir, uSunDir, uMoonDir, uMoonPhase, uSkyRotation, uStarIntensity,
+            uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 12, true
           );
           gl_FragColor = vec4(col, 1.0);
         }
@@ -787,6 +1021,10 @@
       depthWrite: false,
       uniforms: {
         uSunDir: uniforms.uSunDir,
+        uMoonDir: uniforms.uMoonDir,
+        uMoonPhase: uniforms.uMoonPhase,
+        uSkyRotation: uniforms.uSkyRotation,
+        uStarIntensity: uniforms.uStarIntensity,
         uNoise3D: uniforms.uNoise3D,
         uTime: uniforms.uTime,
         uAtmoDensity: uniforms.uAtmoDensity,
@@ -809,6 +1047,10 @@
       `,
       fragmentShader: /* glsl */ `
         uniform vec3 uSunDir;
+        uniform vec3 uMoonDir;
+        uniform float uMoonPhase;
+        uniform float uSkyRotation;
+        uniform float uStarIntensity;
         uniform float uTime;
         uniform float uAtmoDensity;
         uniform float uCloudCoverage;
@@ -828,14 +1070,19 @@
             cameraPosition,
             dir,
             uSunDir,
+            uMoonDir,
+            uMoonPhase,
+            uSkyRotation,
+            uStarIntensity,
             uTime * uCloudSpeed,
             uAtmoDensity,
             uCloudCoverage,
             uCloudDensity,
-            uCloudSteps
+            uCloudSteps,
+            true
           );
 
-          vec3 uwCol = computeUnderwaterVolume(dir, uSunDir, uCameraDepth, uWaterClarity, uTime, uGodRays);
+          vec3 uwCol = computeUnderwaterVolume(dir, uSunDir, uMoonDir, uCameraDepth, uWaterClarity, uTime, uGodRays);
           gl_FragColor = vec4(mix(skyCol, uwCol, uSubmergeBlend), 1.0);
         }
       `
@@ -979,6 +1226,8 @@
       fragmentShader: /* glsl */ `
         uniform float uTime;
         uniform vec3 uSunDir;
+        uniform vec3 uMoonDir;
+        uniform float uMoonPhase;
         uniform float uAtmoDensity;
         uniform float uWindSpeed;
         uniform float uCollisionFoam;
@@ -1057,6 +1306,7 @@
         void main() {
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 L = normalize(uSunDir);
+          vec3 M = normalize(uMoonDir);
           float t = uTime * uWindSpeed;
 
           float detailFade = exp(-vDist * 0.0065);
@@ -1080,11 +1330,12 @@
           foam = clamp(foam + coreSplash * 0.85, 0.0, 0.96);
 
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
+          float moonVisibility = smoothstep(-0.05, 0.25, M.y) * (1.0 - sunVisibility);
 
           if (!gl_FrontFacing) {
             vec3 downN = -N;
             vec3 refracted = refract(-V, downN, 1.333);
-            vec3 uwVolume = computeUnderwaterVolume(-V, L, max(uCameraDepth, 0.2), uWaterClarity, uTime, uGodRays);
+            vec3 uwVolume = computeUnderwaterVolume(-V, L, M, max(uCameraDepth, 0.2), uWaterClarity, uTime, uGodRays);
 
             vec3 surfaceView;
             float cosIncident = max(dot(V, downN), 0.0);
@@ -1099,7 +1350,7 @@
               surfaceView = mix(uwVolume * 1.12, transmittedSky, snellWindow * 0.85);
             }
 
-            vec3 uwFoamCol = mix(uwVolume, vec3(0.25, 0.58, 0.68) * (0.3 + 0.7 * sunVisibility), 0.65);
+            vec3 uwFoamCol = mix(uwVolume, vec3(0.25, 0.58, 0.68) * (0.2 + 0.8 * max(sunVisibility, moonVisibility * 0.4)), 0.65);
             surfaceView = mix(surfaceView, uwFoamCol, clamp(foam * 0.65, 0.0, 0.75));
 
             float uwFog = 1.0 - exp(-vDist * (0.045 / max(uWaterClarity, 0.3)));
@@ -1117,8 +1368,8 @@
           vec3 R = reflect(-V, N);
           vec3 skyReflection = sampleSkyPano(R);
 
-          vec3 zenithAtmo = computePhysicalAtmosphere(vec3(0.0, 0.9, 0.0), L, uAtmoDensity);
-          float ambientBoost = clamp(length(zenithAtmo) * 0.85, 0.15, 1.45);
+          vec3 zenithAtmo = computePhysicalAtmosphere(vec3(0.0, 0.9, 0.0), L, M, uAtmoDensity);
+          float ambientBoost = clamp(length(zenithAtmo) * 0.85, 0.06, 1.45);
 
           float waveThickness = clamp((vCrest + 1.4) * 0.35 + vCollision * 0.35, 0.0, 1.3);
           float backLight = pow(max(dot(V, -L + N * 0.6), 0.0), 3.0);
@@ -1130,25 +1381,36 @@
           float c1 = fastNoise2D(vWorldPos.xz * 2.5 + N.xz * 3.5 + vec2(t * 0.8, -t * 0.6));
           float c2 = fastNoise2D(vWorldPos.xz * 3.2 - N.xz * 3.5 - vec2(t * 0.6, t * 0.9));
           float caustics = pow(1.0 - abs(c1 - c2), 6.0);
-          waterBody += vec3(0.18, 0.45, 0.52) * caustics * detailFade * sunVisibility * uWaterClarity * 0.65;
+          waterBody += vec3(0.18, 0.45, 0.52) * caustics * detailFade * (sunVisibility + moonVisibility * 0.25) * uWaterClarity * 0.65;
 
           vec3 color = mix(waterBody, skyReflection, fresnel);
 
+          // 太陽のスペキュラ反射（昼・夕暮れ）
           float specBroad = ggxSpecular(N, V, L, 0.14);
           float specSharp = ggxSpecular(N, V, L, 0.032);
           vec3 betaRayleigh = vec3(0.065, 0.155, 0.380);
           vec3 sunSpecCol = exp(-betaRayleigh * 1.15 * (uAtmoDensity / (max(L.y, 0.0) + 0.14))) * 2.2;
           color += sunSpecCol * (specBroad * 0.25 + specSharp * 1.4) * smoothstep(-0.02, 0.05, L.y);
 
-          vec3 foamColor = mix(vec3(0.55, 0.68, 0.80) * ambientBoost, vec3(0.99, 0.995, 1.0), sunVisibility);
+          // ★ 月明かりのムーンロード（月光の道）スペキュラ反射
+          float moonSpecBroad = ggxSpecular(N, V, M, 0.16);
+          float moonSpecSharp = ggxSpecular(N, V, M, 0.042);
+          vec3 moonSpecCol = vec3(0.55, 0.72, 0.98) * (0.35 + 0.65 * uMoonPhase) * 0.72;
+          color += moonSpecCol * (moonSpecBroad * 0.22 + moonSpecSharp * 1.1) * moonVisibility;
+
+          vec3 foamColor = mix(
+            vec3(0.16, 0.24, 0.36) * (0.4 + 0.6 * moonVisibility),
+            vec3(0.99, 0.995, 1.0),
+            sunVisibility
+          );
           color = mix(color, foamColor, foam);
 
           float fogFactor = 1.0 - exp(-pow(vDist * 0.00078, 2.0));
-          vec3 horizonSky = computePhysicalAtmosphere(normalize(vec3(vWorldPos.x, 0.015, vWorldPos.z)), L, uAtmoDensity);
+          vec3 horizonSky = computePhysicalAtmosphere(normalize(vec3(vWorldPos.x, 0.015, vWorldPos.z)), L, M, uAtmoDensity);
           color = mix(color, horizonSky, clamp(fogFactor, 0.0, 1.0));
 
           if (uSubmergeBlend > 0.001) {
-            vec3 uwVolume = computeUnderwaterVolume(-V, L, uCameraDepth, uWaterClarity, uTime, uGodRays);
+            vec3 uwVolume = computeUnderwaterVolume(-V, L, M, uCameraDepth, uWaterClarity, uTime, uGodRays);
             float uwFog = 1.0 - exp(-vDist * 0.035);
             vec3 submergedSurface = mix(color, uwVolume, clamp(uwFog, 0.0, 1.0));
             color = mix(color, submergedSurface, uSubmergeBlend);
@@ -1187,7 +1449,8 @@
       uniforms: {
         uTime: uniforms.uTime,
         uSubmergeBlend: uniforms.uSubmergeBlend,
-        uSunDir: uniforms.uSunDir
+        uSunDir: uniforms.uSunDir,
+        uMoonDir: uniforms.uMoonDir
       },
       vertexShader: /* glsl */ `
         attribute float aPhase;
@@ -1209,6 +1472,7 @@
       fragmentShader: /* glsl */ `
         uniform float uSubmergeBlend;
         uniform vec3 uSunDir;
+        uniform vec3 uMoonDir;
         varying float vAlpha;
         void main() {
           if (uSubmergeBlend < 0.05) discard;
@@ -1216,8 +1480,8 @@
           float r = dot(c, c);
           if (r > 0.25) discard;
           float soft = smoothstep(0.25, 0.0, r);
-          float sunVis = smoothstep(-0.1, 0.3, uSunDir.y);
-          vec3 col = vec3(0.45, 0.85, 0.92) * (0.3 + 0.7 * sunVis);
+          float lightVis = max(smoothstep(-0.1, 0.3, uSunDir.y), smoothstep(-0.05, 0.3, uMoonDir.y) * 0.35);
+          vec3 col = vec3(0.45, 0.85, 0.92) * (0.2 + 0.8 * lightVis);
           gl_FragColor = vec4(col, vAlpha * soft * uSubmergeBlend);
         }
       `
@@ -1321,7 +1585,7 @@
     });
 
     function syncAllUniformsFromParams() {
-      updateSunDirection();
+      updateCelestialBodies();
       uniforms.uAtmoDensity.value = params.atmosphereDensity;
       uniforms.uCloudCoverage.value = params.cloudCoverage;
       uniforms.uCloudDensity.value = params.cloudDensity;
@@ -1353,9 +1617,15 @@
     gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
+    const timeFolder = gui.addFolder('Day-Night Cycle & Celestial');
+    const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
+    timeFolder.add(params, 'dayNightCycle').name('⏳ 昼夜サイクル自動進行').onChange(() => syncStateToURL(true));
+    timeFolder.add(params, 'cycleSpeed', 0.05, 2.0, 0.05).name('サイクル進行速度').onChange(() => syncStateToURL(false));
+    timeFolder.add(params, 'sunAzimuth', 0, 360, 1).name('天体の方角').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
+    timeFolder.add(params, 'moonPhase', 0.05, 1.0, 0.02).name('月の満ち欠け (月齢)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
+    timeFolder.add(params, 'starIntensity', 0.0, 2.5, 0.05).name('星空・天の川の輝き').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
+
     const envFolder = gui.addFolder('Atmosphere & Clouds');
-    envFolder.add(params, 'sunElevation', -3, 75, 0.5).name('太陽高度').onChange(() => { updateSunDirection(); syncStateToURL(false); });
-    envFolder.add(params, 'sunAzimuth', 0, 360, 1).name('太陽方位').onChange(() => { updateSunDirection(); syncStateToURL(false); });
     envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(false); });
     envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(false); });
     envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(false); });
@@ -1387,7 +1657,6 @@
       syncStateToURL(true);
     }}, 'surface').name('海上に戻る');
 
-    // URLが手動で書き換えられた時（hashchange / popstate）にも即座に再描画
     window.addEventListener('hashchange', () => {
       isApplyingFromURL = true;
       parseStateFromURL();
@@ -1399,7 +1668,6 @@
       isApplyingFromURL = false;
     });
 
-    // 初期UI状態とハッシュの反映
     if (params.uiHidden) setUiVisibility(true);
     syncStateToURL(true);
 
@@ -1425,6 +1693,15 @@
       const dt = Math.min(elapsed - lastTime, 0.1);
       lastTime = elapsed;
       uniforms.uTime.value = elapsed;
+
+      // 24時間昼夜サイクル進行
+      if (params.dayNightCycle) {
+        params.timeOfDay = (params.timeOfDay + dt * params.cycleSpeed) % 24.0;
+        updateCelestialBodies();
+        if (frameCount % 6 === 0) {
+          timeController.updateDisplay();
+        }
+      }
 
       if (params.autoFly) {
         const radius = 46;
