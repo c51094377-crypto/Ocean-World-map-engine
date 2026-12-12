@@ -104,7 +104,7 @@
 <body>
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>PHOTOREALISTIC OCEAN, CELESTIAL & AUDIO ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span><br />
+    <strong>PHOTOREALISTIC OCEAN, CELESTIAL & AUDIO ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span><br />
     左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム
   </div>
   <button id="show-ui-btn">UIを表示</button>
@@ -171,11 +171,14 @@
       cloudDensity: 1.25,
       cloudSpeed: 1.0,
       windSpeed: 1.15,
+      windDirection: 35.0,
       waveHeight: 1.0,
       choppiness: 1.4,
       collisionFoam: 1.2,
       waterClarity: 0.78,
       godRaysIntensity: 1.0,
+      wakeStrength: 1.25,
+      wakePersistence: 1.0,
       camX: 0,
       camY: 11,
       camZ: 40,
@@ -225,11 +228,14 @@
       params.cloudDensity = num('cdens', params.cloudDensity);
       params.cloudSpeed = num('cspeed', params.cloudSpeed);
       params.windSpeed = num('wind', params.windSpeed);
+      params.windDirection = num('wdir', params.windDirection);
       params.waveHeight = num('wave', params.waveHeight);
       params.choppiness = num('chop', params.choppiness);
       params.collisionFoam = num('foam', params.collisionFoam);
       params.waterClarity = num('clarity', params.waterClarity);
       params.godRaysIntensity = num('rays', params.godRaysIntensity);
+      params.wakeStrength = num('wake', params.wakeStrength);
+      params.wakePersistence = num('wkeep', params.wakePersistence);
 
       params.camX = num('cx', params.camX);
       params.camY = num('cy', params.camY);
@@ -273,11 +279,14 @@
       p.set('cdens', params.cloudDensity.toFixed(2));
       p.set('cspeed', params.cloudSpeed.toFixed(1));
       p.set('wind', params.windSpeed.toFixed(2));
+      p.set('wdir', Math.round(params.windDirection));
       p.set('wave', params.waveHeight.toFixed(2));
       p.set('chop', params.choppiness.toFixed(2));
       p.set('foam', params.collisionFoam.toFixed(2));
       p.set('clarity', params.waterClarity.toFixed(2));
       p.set('rays', params.godRaysIntensity.toFixed(2));
+      p.set('wake', params.wakeStrength.toFixed(2));
+      p.set('wkeep', params.wakePersistence.toFixed(2));
       p.set('cx', camera.position.x.toFixed(2));
       p.set('cy', camera.position.y.toFixed(2));
       p.set('cz', camera.position.z.toFixed(2));
@@ -546,6 +555,9 @@
     // ==========================================
     // 5. ユニフォーム定義＆24時間天体軌道計算（太陽＆月）
     // ==========================================
+    const MAX_WAKE_POINTS = 48;
+    const wakePointsArray = Array.from({ length: MAX_WAKE_POINTS }, () => new THREE.Vector4(0, 0, -9999, 0));
+
     const uniforms = {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3() },
@@ -560,11 +572,16 @@
       uCloudSpeed: { value: params.cloudSpeed },
       uCloudSteps: { value: 24 },
       uWindSpeed: { value: params.windSpeed },
+      uWindDir: { value: new THREE.Vector2(Math.cos(THREE.MathUtils.degToRad(params.windDirection)), Math.sin(THREE.MathUtils.degToRad(params.windDirection))) },
       uWaveHeight: { value: params.waveHeight },
       uChoppiness: { value: params.choppiness },
       uCollisionFoam: { value: params.collisionFoam },
       uWaterClarity: { value: params.waterClarity },
       uGodRays: { value: params.godRaysIntensity },
+      uWakeStrength: { value: params.wakeStrength },
+      uWakePersistence: { value: params.wakePersistence },
+      uWakePoints: { value: wakePointsArray },
+      uWakeCount: { value: 0 },
       uIsUnderwater: { value: 0.0 },
       uSubmergeBlend: { value: 0.0 },
       uCameraDepth: { value: 0.0 },
@@ -575,6 +592,15 @@
     };
 
     const clockDisplayEl = document.getElementById('clock-display');
+    const windDisplayEl = document.getElementById('wind-display');
+
+    function updateWindUniforms() {
+      const rad = THREE.MathUtils.degToRad(params.windDirection);
+      uniforms.uWindDir.value.set(Math.cos(rad), Math.sin(rad));
+      uniforms.uWindSpeed.value = params.windSpeed;
+      windDisplayEl.textContent = `| 🍃 風速 ${params.windSpeed.toFixed(2)} / ${Math.round(params.windDirection)}°`;
+    }
+    updateWindUniforms();
 
     function updateCelestialBodies() {
       const hourAngle = ((params.timeOfDay - 6.0) / 24.0) * Math.PI * 2.0;
@@ -1116,7 +1142,7 @@
     scene.add(skyMesh);
 
     // ==========================================
-    // 9. 非規則オーシャン＆波の衝突シミュレーションシェーダー
+    // 9. 非規則オーシャン＆波の衝突・航海航跡シミュレーションシェーダー
     // ==========================================
     function createOceanGeometry(size = 2400, segments = 240) {
       const geo = new THREE.PlaneGeometry(size, size, segments, segments);
@@ -1143,13 +1169,19 @@
       vertexShader: /* glsl */ `
         uniform float uTime;
         uniform float uWindSpeed;
+        uniform vec2 uWindDir;
         uniform float uWaveHeight;
         uniform float uChoppiness;
+        uniform float uWakeStrength;
+        uniform float uWakePersistence;
+        uniform vec4 uWakePoints[${MAX_WAKE_POINTS}];
+        uniform int uWakeCount;
 
         varying vec3 vWorldPos;
         varying vec3 vNormal;
         varying float vCrest;
         varying float vCollision;
+        varying float vWakeFoam;
         varying float vDist;
 
         vec2 warpDomain(vec2 p, float t) {
@@ -1171,7 +1203,8 @@
           inout vec3 binormal,
           inout mat2 jacobian
         ) {
-          vec2 d = vec2(cos(angle), sin(angle));
+          float windAngleOffset = atan(uWindDir.y, uWindDir.x) - 0.42;
+          vec2 d = vec2(cos(angle + windAngleOffset), sin(angle + windAngleOffset));
           float k = 6.28318530718 / wavelength;
           float c = sqrt(9.8 / k) * speedMult;
           float phaseJitter = sin(dot(pos, vec2(-d.y, d.x)) * (k * 0.18) + angle * 3.1) * 1.15;
@@ -1207,6 +1240,70 @@
           jacobian[1][1] -= d.y * d.y * jFactor;
         }
 
+        void computeShipWake(
+          vec2 worldXZ,
+          float currentTime,
+          inout vec3 offset,
+          inout vec3 tangent,
+          inout vec3 binormal,
+          inout float wakeFoamOut,
+          inout float wakeCollisionOut
+        ) {
+          wakeFoamOut = 0.0;
+          wakeCollisionOut = 0.0;
+          if (uWakeCount <= 1 || uWakeStrength <= 0.001) return;
+
+          float maxAge = 18.0 * max(uWakePersistence, 0.1);
+          float totalDispY = 0.0;
+          float gradX = 0.0;
+          float gradZ = 0.0;
+          float foamAcc = 0.0;
+          float colAcc = 0.0;
+
+          for (int i = 0; i < ${MAX_WAKE_POINTS}; i++) {
+            if (i >= uWakeCount) break;
+            vec4 wp = uWakePoints[i];
+            float age = currentTime - wp.w;
+            if (age < 0.0 || age > maxAge) continue;
+
+            float life = 1.0 - (age / maxAge);
+            float spreadRadius = 1.6 + age * 0.78;
+
+            vec2 diff = worldXZ - wp.xz;
+            float dist = length(diff);
+            float maxInfluence = spreadRadius * 3.2;
+            if (dist > maxInfluence) continue;
+
+            float radialFalloff = exp(-(dist * dist) / (2.0 * spreadRadius * spreadRadius));
+
+            float ringPhase = dist * 2.4 - age * 5.2;
+            float kelvinWave = cos(ringPhase) * radialFalloff * life * 0.45 * uWakeStrength;
+            float bowFurrow = -exp(-(dist * dist) / (1.8 * 1.8)) * life * 0.55 * uWakeStrength;
+
+            float dY = kelvinWave + bowFurrow;
+            totalDispY += dY;
+
+            if (dist > 0.001) {
+              vec2 dir = diff / dist;
+              float dRing = -sin(ringPhase) * 2.4 * radialFalloff - (dist / (spreadRadius * spreadRadius)) * cos(ringPhase) * radialFalloff * 0.45;
+              float slope = dRing * life * 0.45 * uWakeStrength;
+              gradX += dir.x * slope;
+              gradZ += dir.y * slope;
+            }
+
+            float vBand = smoothstep(spreadRadius * 1.55, spreadRadius * 0.35, abs(dist - spreadRadius * 0.65));
+            float wFoam = vBand * life * life * uWakeStrength;
+            foamAcc = max(foamAcc, wFoam);
+            colAcc += abs(dY) * 1.6 + wFoam * 0.55;
+          }
+
+          offset.y += totalDispY;
+          tangent += vec3(0.0, gradX, 0.0);
+          binormal += vec3(0.0, gradZ, 0.0);
+          wakeFoamOut = clamp(foamAcc, 0.0, 1.0);
+          wakeCollisionOut = clamp(colAcc, 0.0, 1.4);
+        }
+
         void main() {
           vec4 worldBase = modelMatrix * vec4(position, 1.0);
           vec2 rawP = worldBase.xz;
@@ -1238,11 +1335,16 @@
           float collisionStrength = clamp(1.0 - detJ, 0.0, 1.8);
           offset.y += pow(max(collisionStrength - 0.35, 0.0), 1.6) * 0.95 * uWaveHeight * distFade;
 
+          float wakeFoamVal = 0.0;
+          float wakeColVal = 0.0;
+          computeShipWake(rawP, uTime, offset, tangent, binormal, wakeFoamVal, wakeColVal);
+
           vec3 displacedPos = worldBase.xyz + offset;
           vWorldPos = displacedPos;
           vNormal = normalize(cross(binormal, tangent));
           vCrest = offset.y;
-          vCollision = collisionStrength;
+          vCollision = clamp(collisionStrength + wakeColVal, 0.0, 2.0);
+          vWakeFoam = wakeFoamVal;
           vDist = length(cameraPosition - displacedPos);
 
           gl_Position = projectionMatrix * viewMatrix * vec4(displacedPos, 1.0);
@@ -1269,6 +1371,7 @@
         varying vec3 vNormal;
         varying float vCrest;
         varying float vCollision;
+        varying float vWakeFoam;
         varying float vDist;
 
         ${commonGLSL}
@@ -1352,7 +1455,8 @@
           float collisionBreak = smoothstep(0.42, 1.15, vCollision + vCrest * 0.28);
           float foam = smoothstep(0.42, 0.78, collisionBreak * bubbleTexture * 1.55) * uCollisionFoam * detailFade;
           float coreSplash = smoothstep(0.78, 1.25, vCollision) * smoothstep(0.35, 0.7, f3) * uCollisionFoam * detailFade;
-          foam = clamp(foam + coreSplash * 0.85, 0.0, 0.96);
+          float wakeTrailFoam = smoothstep(0.28, 0.78, vWakeFoam * (0.45 + bubbleTexture * 1.1)) * detailFade;
+          foam = clamp(max(foam + coreSplash * 0.85, wakeTrailFoam * 0.92), 0.0, 0.98);
 
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
           float moonVisibility = smoothstep(-0.05, 0.25, M.y) * (1.0 - sunVisibility);
@@ -1448,7 +1552,282 @@
     scene.add(oceanMesh);
 
     // ==========================================
-    // 10. 水中マリンスノーパーティクル
+    // 10. 3Dモデル内「旗」メッシュ自動検知＆風揺れ/垂れ下がり物理システム
+    // ==========================================
+    const registeredFlagMeshes = [];
+
+    function isFlagObjectName(obj) {
+      let cur = obj;
+      while (cur) {
+        if (cur.name && cur.name.includes('旗')) return true;
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    function registerFlagMesh(mesh) {
+      if (!mesh || !mesh.isMesh || !mesh.geometry) return;
+      if (registeredFlagMeshes.some(item => item.mesh === mesh)) return;
+
+      const posAttr = mesh.geometry.attributes.position;
+      if (!posAttr || posAttr.count === 0) return;
+
+      mesh.geometry.computeBoundingBox();
+      const bbox = mesh.geometry.boundingBox;
+      const basePositions = new Float32Array(posAttr.array.length);
+      basePositions.set(posAttr.array);
+
+      const spanX = bbox.max.x - bbox.min.x;
+      const spanZ = bbox.max.z - bbox.min.z;
+      const useXAxis = spanX >= spanZ;
+      const minCoord = useXAxis ? bbox.min.x : bbox.min.z;
+      const span = Math.max(useXAxis ? spanX : spanZ, 0.0001);
+
+      registeredFlagMeshes.push({
+        mesh,
+        basePositions,
+        useXAxis,
+        minCoord,
+        span
+      });
+    }
+
+    function scanSceneForFlagMeshes() {
+      scene.traverse((obj) => {
+        if (obj.isMesh && isFlagObjectName(obj)) {
+          registerFlagMesh(obj);
+        }
+      });
+    }
+
+    const trackedWakeObjects = [];
+    const wakeSamples = [];
+    let lastWakeSampleTime = -999;
+
+    function isWakeEligibleModel(obj) {
+      if (!obj || obj === oceanMesh || obj === skyMesh || obj === marineSnow) return false;
+      return Boolean(obj.userData && obj.userData.sailsOcean);
+    }
+
+    function registerWakeObjectsFrom(root) {
+      if (!root) return;
+      root.traverse((obj) => {
+        if (obj.isObject3D && isWakeEligibleModel(obj) && !trackedWakeObjects.includes(obj)) {
+          trackedWakeObjects.push(obj);
+        }
+      });
+    }
+
+    // 外部3Dモデル（GLTF/FBX/OBJ等）をシーンに追加した際に自動スキャンするヘルパー
+    window.add3DModelToScene = function(modelRoot) {
+      if (!modelRoot) return;
+      scene.add(modelRoot);
+      modelRoot.traverse((child) => {
+        if (child.isMesh && isFlagObjectName(child)) {
+          registerFlagMesh(child);
+        }
+      });
+      registerWakeObjectsFrom(modelRoot);
+    };
+
+    function updateNavigationWakes(elapsed) {
+      scene.traverse((obj) => {
+        if (isWakeEligibleModel(obj) && !trackedWakeObjects.includes(obj)) {
+          trackedWakeObjects.push(obj);
+        }
+      });
+
+      const worldPos = new THREE.Vector3();
+      for (let i = 0; i < trackedWakeObjects.length; i++) {
+        const boat = trackedWakeObjects[i];
+        boat.getWorldPosition(worldPos);
+        const waveY = getExactWaveHeight(worldPos.x, worldPos.z, elapsed);
+        const draft = boat.userData?.draftOffset ?? 0.35;
+        boat.position.y = waveY + draft;
+        boat.updateMatrixWorld(true);
+
+        if (elapsed - lastWakeSampleTime >= 0.14) {
+          const prev = wakeSamples[wakeSamples.length - 1];
+          const movedDist = prev ? Math.hypot(worldPos.x - prev.x, worldPos.z - prev.z) : 999;
+          if (movedDist > 0.35) {
+            wakeSamples.push({ x: worldPos.x, z: worldPos.z, t: elapsed });
+            if (wakeSamples.length > MAX_WAKE_POINTS) {
+              wakeSamples.shift();
+            }
+            lastWakeSampleTime = elapsed;
+          }
+        }
+      }
+
+      const maxAge = 18.0 * Math.max(params.wakePersistence, 0.1);
+      while (wakeSamples.length > 0 && elapsed - wakeSamples[0].t > maxAge) {
+        wakeSamples.shift();
+      }
+
+      const count = Math.min(wakeSamples.length, MAX_WAKE_POINTS);
+      for (let i = 0; i < MAX_WAKE_POINTS; i++) {
+        if (i < count) {
+          const s = wakeSamples[i];
+          wakePointsArray[i].set(s.x, 0, s.z, s.t);
+        } else {
+          wakePointsArray[i].set(0, 0, -9999, 0);
+        }
+      }
+      uniforms.uWakeCount.value = count;
+      uniforms.uWakeStrength.value = params.wakeStrength;
+      uniforms.uWakePersistence.value = params.wakePersistence;
+    }
+
+    function spawnSampleVoyageShipModel() {
+      const existing = scene.getObjectByName('3Dモデル_航海船と旗');
+      if (existing) {
+        scene.remove(existing);
+        for (let i = trackedWakeObjects.length - 1; i >= 0; i--) {
+          if (trackedWakeObjects[i] === existing) {
+            trackedWakeObjects.splice(i, 1);
+          }
+        }
+        for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
+          if (registeredFlagMeshes[i].mesh.parent === existing) {
+            registeredFlagMeshes.splice(i, 1);
+          }
+        }
+      }
+
+      const shipGroup = new THREE.Group();
+      shipGroup.name = '3Dモデル_航海船と旗';
+      shipGroup.userData.sailsOcean = true;
+      shipGroup.userData.draftOffset = 0.25;
+
+      const hullGeo = new THREE.BoxGeometry(2.2, 1.1, 7.5);
+      const hullMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+      const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+      hullMesh.name = '船体メッシュ';
+      hullMesh.position.set(0, 0.5, 0);
+      shipGroup.add(hullMesh);
+
+      const mastGeo = new THREE.CylinderGeometry(0.09, 0.12, 7.5, 10);
+      const mastMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1 });
+      const mastMesh = new THREE.Mesh(mastGeo, mastMat);
+      mastMesh.name = 'マスト';
+      mastMesh.position.set(0, 4.2, 0.5);
+      shipGroup.add(mastMesh);
+
+      const flagGeo = new THREE.PlaneGeometry(3.4, 2.0, 22, 12);
+      flagGeo.translate(1.7, 0, 0);
+      const flagMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
+      const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+      flagMesh.name = '船尾の旗メッシュ';
+      flagMesh.position.set(0.09, 7.0, 0.5);
+      shipGroup.add(flagMesh);
+
+      shipGroup.userData.voyageStart = performance.now() * 0.001;
+      shipGroup.userData.onTick = (t) => {
+        const angle = (t - shipGroup.userData.voyageStart) * 0.42;
+        const rx = 20.0;
+        const rz = 14.0;
+        const nx = Math.sin(angle) * rx;
+        const nz = Math.sin(angle * 2.0) * (rz * 0.5) + 4.0;
+        const dx = Math.cos(angle) * rx;
+        const dz = Math.cos(angle * 2.0) * rz;
+        shipGroup.position.x = nx;
+        shipGroup.position.z = nz;
+        shipGroup.rotation.y = Math.atan2(dx, dz);
+      };
+
+      window.add3DModelToScene(shipGroup);
+      wakeSamples.length = 0;
+    }
+
+    function updateFlagMeshes(elapsed) {
+      if (registeredFlagMeshes.length === 0) return;
+
+      const wind = Math.max(params.windSpeed, 0.0);
+      // 風速 0 で完全垂れ下がり（droop = 1.0）、風速 1.0 以上でたなびき（droop = 0.0）
+      const droopFactor = THREE.MathUtils.clamp(1.0 - wind / 1.15, 0.0, 1.0);
+      const flutterPower = THREE.MathUtils.clamp(wind / 1.2, 0.0, 2.2);
+
+      const windRad = THREE.MathUtils.degToRad(params.windDirection);
+      const localWindDir = new THREE.Vector3(Math.cos(windRad), 0.0, Math.sin(windRad));
+
+      for (let i = 0; i < registeredFlagMeshes.length; i++) {
+        const entry = registeredFlagMeshes[i];
+        const { mesh, basePositions, useXAxis, minCoord, span } = entry;
+        const posAttr = mesh.geometry.attributes.position;
+        const arr = posAttr.array;
+
+        const invMat = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+        const localWind = localWindDir.clone().transformDirection(invMat).normalize();
+
+        for (let v = 0; v < posAttr.count; v++) {
+          const idx = v * 3;
+          const bx = basePositions[idx];
+          const by = basePositions[idx + 1];
+          const bz = basePositions[idx + 2];
+
+          const coord = useXAxis ? bx : bz;
+          // 0.0 = 根元（固定）、1.0 = 先端（自由端）
+          const t = THREE.MathUtils.clamp((coord - minCoord) / span, 0.0, 1.0);
+          const bendWeight = t * t;
+
+          // 風による進行波（たなびき）
+          const wavePhase = t * 7.5 - elapsed * (4.5 + wind * 5.2) + i * 1.7;
+          const waveAmp = bendWeight * 0.22 * flutterPower;
+          const ripple = Math.sin(wavePhase) * waveAmp;
+          const crossRipple = Math.cos(wavePhase * 0.72 + 1.1) * waveAmp * 0.55;
+
+          // 風がなくなると重力で真下に垂れ下がる変位
+          const gravityDroop = -bendWeight * (span * 0.85) * droopFactor;
+          // 風が吹くと風下方向へたなびいて持ち上がる変位
+          const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5);
+          const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * (1.0 - droopFactor);
+
+          arr[idx] = bx + localWind.x * (windPush + ripple * 0.35) - localWind.z * crossRipple;
+          arr[idx + 1] = by + gravityDroop + windLift + ripple * 0.65;
+          arr[idx + 2] = bz + localWind.z * (windPush + ripple * 0.35) + localWind.x * crossRipple;
+        }
+
+        posAttr.needsUpdate = true;
+        mesh.geometry.computeVertexNormals();
+      }
+    }
+
+    // 3Dモデル内に「旗」メッシュがある場合を想定したサンプル旗モデル生成関数（UIボタンから配置可能）
+    function spawnSampleFlagModel() {
+      const existing = scene.getObjectByName('3Dモデル_港の旗');
+      if (existing) {
+        scene.remove(existing);
+        for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
+          if (registeredFlagMeshes[i].mesh.parent === existing) {
+            registeredFlagMeshes.splice(i, 1);
+          }
+        }
+      }
+
+      const modelGroup = new THREE.Group();
+      modelGroup.name = '3Dモデル_港の旗';
+      modelGroup.position.set(0, 6.0, 12.0);
+
+      const poleGeo = new THREE.CylinderGeometry(0.14, 0.18, 12.0, 12);
+      const poleMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+      const poleMesh = new THREE.Mesh(poleGeo, poleMat);
+      poleMesh.name = '旗竿';
+      poleMesh.position.set(0, 0, 0);
+      modelGroup.add(poleMesh);
+
+      const flagGeo = new THREE.PlaneGeometry(5.5, 3.2, 28, 16);
+      flagGeo.translate(2.75, 0, 0);
+      const flagMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide });
+      const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+      flagMesh.name = '旗_布メッシュ';
+      flagMesh.position.set(0.14, 4.0, 0);
+      modelGroup.add(flagMesh);
+
+      window.add3DModelToScene(modelGroup);
+    }
+
+    // ==========================================
+    // 11. 水中マリンスノーパーティクル
     // ==========================================
     const particleCount = 1200;
     const particleGeo = new THREE.BufferGeometry();
@@ -1514,19 +1893,20 @@
     scene.add(marineSnow);
 
     // ==========================================
-    // 11. CPU側 波高サンプリング
+    // 12. CPU側 波高サンプリング
     // ==========================================
     function getExactWaveHeight(x, z, time) {
       const t = time * params.windSpeed;
       const distFade = Math.exp(-Math.hypot(x, z) * 0.0014);
       const wx = x + Math.sin(x * 0.017 + z * 0.013 + t * 0.25) * 8.5;
       const wz = z + Math.cos(x * 0.011 - z * 0.019 - t * 0.20) * 8.5;
+      const windAngleOffset = THREE.MathUtils.degToRad(params.windDirection) - 0.42;
 
       let y = 0;
       let wavelength = 92.0;
       let steepness = 0.14;
       for (let i = 0; i < 11; i++) {
-        const ang = 0.42 + i * 2.39996323 + Math.sin(i * 1.7) * 0.35;
+        const ang = 0.42 + i * 2.39996323 + Math.sin(i * 1.7) * 0.35 + windAngleOffset;
         const dx = Math.cos(ang);
         const dz = Math.sin(ang);
         const k = (Math.PI * 2) / wavelength;
@@ -1537,11 +1917,28 @@
         wavelength *= 0.745;
         steepness *= 0.88;
       }
+
+      if (params.wakeStrength > 0.001 && wakeSamples.length > 1) {
+        const maxAge = 18.0 * Math.max(params.wakePersistence, 0.1);
+        for (let i = 0; i < wakeSamples.length; i++) {
+          const wp = wakeSamples[i];
+          const age = time - wp.t;
+          if (age < 0 || age > maxAge) continue;
+          const life = 1.0 - age / maxAge;
+          const spreadRadius = 1.6 + age * 0.78;
+          const dist = Math.hypot(x - wp.x, z - wp.z);
+          if (dist > spreadRadius * 3.2) continue;
+          const radialFalloff = Math.exp(-(dist * dist) / (2.0 * spreadRadius * spreadRadius));
+          const ringPhase = dist * 2.4 - age * 5.2;
+          y += (Math.cos(ringPhase) * radialFalloff * 0.45 - Math.exp(-(dist * dist) / 3.24) * 0.55) * life * params.wakeStrength;
+        }
+      }
+
       return y;
     }
 
     // ==========================================
-    // 12. 自動FPS最適化＆画質プリセット
+    // 13. 自動FPS最適化＆画質プリセット
     // ==========================================
     let currentTier = 'Medium';
 
@@ -1573,7 +1970,7 @@
     }
 
     // ==========================================
-    // 13. UI コントロール＆URL双方向同期
+    // 14. UI コントロール＆URL双方向同期
     // ==========================================
     const gui = new GUI({ title: 'Engine Controls' });
 
@@ -1596,7 +1993,10 @@
           setTimeout(() => toast.classList.remove('show'), 2600);
         });
       },
-      hideUi: () => setUiVisibility(true)
+      hideUi: () => setUiVisibility(true),
+      spawnFlagModel: () => spawnSampleFlagModel(),
+      rescanFlags: () => scanSceneForFlagMeshes(),
+      spawnVoyageShip: () => spawnSampleVoyageShipModel()
     };
 
     document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
@@ -1609,6 +2009,7 @@
 
     function syncAllUniformsFromParams() {
       updateCelestialBodies();
+      updateWindUniforms();
       uniforms.uAtmoDensity.value = params.atmosphereDensity;
       uniforms.uCloudCoverage.value = params.cloudCoverage;
       uniforms.uCloudDensity.value = params.cloudDensity;
@@ -1619,6 +2020,8 @@
       uniforms.uCollisionFoam.value = params.collisionFoam;
       uniforms.uWaterClarity.value = params.waterClarity;
       uniforms.uGodRays.value = params.godRaysIntensity;
+      uniforms.uWakeStrength.value = params.wakeStrength;
+      uniforms.uWakePersistence.value = params.wakePersistence;
     }
 
     gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
@@ -1640,6 +2043,17 @@
     gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
+    const windFolder = gui.addFolder('Wind & Flag Physics');
+    windFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('🍃 風速 (0で垂れ下がる)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
+    windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
+    windFolder.add(shareActions, 'spawnFlagModel').name('🚩 「旗」3Dモデルを配置');
+    windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
+
+    const wakeFolder = gui.addFolder('Voyage & Wake Trail');
+    wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('🌊 航跡の波変形・白波').onChange(v => { uniforms.uWakeStrength.value = v; syncStateToURL(false); });
+    wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('⏳ 航跡の残りやすさ').onChange(v => { uniforms.uWakePersistence.value = v; syncStateToURL(false); });
+    wakeFolder.add(shareActions, 'spawnVoyageShip').name('⛵ 航海する船モデルを配置');
+
     const timeFolder = gui.addFolder('Day-Night Cycle & Celestial');
     const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
     timeFolder.add(params, 'dayNightCycle').name('⏳ 昼夜サイクル自動進行').onChange(() => syncStateToURL(true));
@@ -1655,7 +2069,7 @@
     envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false); });
 
     const waveFolder = gui.addFolder('Ocean & Wave Collision');
-    waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('風速').onChange(v => { uniforms.uWindSpeed.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'windSpeed', 0.0, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false); });
     waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false); });
     waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false); });
     waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false); });
@@ -1706,7 +2120,7 @@
     syncStateToURL(true);
 
     // ==========================================
-    // 14. リサイズ対応＆メインループ
+    // 15. リサイズ対応＆メインループ
     // ==========================================
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
@@ -1745,7 +2159,15 @@
         controls.target.set(0, 2.2, 0);
       }
 
+      scene.traverse((obj) => {
+        if (typeof obj.userData?.onTick === 'function') {
+          obj.userData.onTick(elapsed, dt);
+        }
+      });
+
       controls.update();
+      updateNavigationWakes(elapsed);
+      updateFlagMeshes(elapsed);
 
       if (frameCount % params.enginePanoInterval === 0) {
         renderer.setRenderTarget(skyPanoRT);
