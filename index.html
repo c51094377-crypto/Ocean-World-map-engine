@@ -166,6 +166,7 @@
       quality: 'Auto',
       autoFly: false,
       uiHidden: false,
+      worldMapMode: true,
       soundVolume: 0.70,
       timeOfDay: 16.2,
       dayNightCycle: false,
@@ -183,7 +184,7 @@
       choppiness: 1.4,
       collisionFoam: 1.2,
       waterClarity: 0.78,
-      godRaysIntensity: 1.0,
+      godRaysIntensity: 1.25,
       wakeStrength: 1.25,
       wakePersistence: 1.0,
       camX: 0,
@@ -223,6 +224,7 @@
       if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
       if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
       if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
+      if (p.has('mode')) params.worldMapMode = p.get('mode') !== 'bg' && p.get('mode') !== 'background';
 
       params.soundVolume = num('vol', params.soundVolume);
       params.timeOfDay = num('time', params.timeOfDay);
@@ -268,6 +270,7 @@
 
     function buildStateHashString() {
       const p = new URLSearchParams();
+      p.set('mode', params.worldMapMode ? 'world' : 'bg');
       if (params.preset !== 'Custom') {
         const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
         p.set('preset', revAlias ? revAlias[0] : params.preset);
@@ -473,15 +476,22 @@
     });
 
     // ==========================================
-    // 3. シーン・カメラ・レンダラー初期化
+    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ構造化）
     // ==========================================
     const scene = new THREE.Scene();
+    scene.name = 'OceanWorldMapScene';
+
+    // ワールドマップ用の3D空間ルートグループ（外部ビューアがワールドマップとして直接参照可能）
+    const worldMapGroup = new THREE.Group();
+    worldMapGroup.name = 'WorldMap';
+    worldMapGroup.userData.isWorldMap = true;
+    scene.add(worldMapGroup);
 
     const camera = new THREE.PerspectiveCamera(
       params.engineFov,
       window.innerWidth / window.innerHeight,
       0.03,
-      4500
+      5000
     );
 
     const renderer = new THREE.WebGLRenderer({
@@ -647,7 +657,7 @@
     updateCelestialBodies();
 
     // ==========================================
-    // 6. 共通GLSL（物理大気・3Dボロノイ星空・天の川・レイトレーシング月・積雲）
+    // 6. 共通GLSL（物理大気・星空・月・積雲・フォトリアル水中ボリューム＆放射光条）
     // ==========================================
     const commonGLSL = /* glsl */ `
       uniform sampler3D uNoise3D;
@@ -741,7 +751,6 @@
         vec3 tangent = normalize(cross(up, moonDir));
         vec3 bitangent = cross(moonDir, tangent);
 
-        float sinTheta = sqrt(max(1.0 - cosAngle * cosAngle, 0.0));
         vec2 discUv = vec2(dot(rayDir, tangent), dot(rayDir, bitangent)) / sin(moonRadius);
         float r2 = dot(discUv, discUv);
         if (r2 > 1.0) return vec4(vec3(0.55, 0.68, 0.92) * halo, 0.0);
@@ -969,35 +978,46 @@
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
+      // IMG_2131のようなリアルな水中ボリューム・放射状ゴッドレイ・深度グラデーション
       vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, vec3 moonDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
         float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * 0.28 * (1.0 - sunVis);
         float lightLevel = max(sunVis, moonVis);
 
-        float depthAtten = exp(-max(depth, 0.0) * (0.042 / max(clarity, 0.25)));
-
+        float depthAtten = exp(-max(depth, 0.0) * (0.032 / max(clarity, 0.25)));
         float upFactor = clamp(rayDir.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 abyssColor = vec3(0.004, 0.022, 0.052);
-        vec3 midWaterColor = mix(vec3(0.01, 0.11, 0.22), vec3(0.02, 0.26, 0.38), clarity * 0.7);
-        vec3 zenithWaterColor = mix(vec3(0.03, 0.24, 0.38), vec3(0.06, 0.42, 0.52), clarity * 0.75);
 
-        vec3 waterCol = mix(abyssColor, midWaterColor, smoothstep(0.0, 0.55, upFactor));
-        waterCol = mix(waterCol, zenithWaterColor, smoothstep(0.55, 1.0, upFactor));
+        // 深海（下方）から水面直下（上方）への鮮やかなターコイズ〜コバルトブルーのグラデーション
+        vec3 abyssColor = vec3(0.004, 0.028, 0.068);
+        vec3 midWaterColor = mix(vec3(0.012, 0.18, 0.34), vec3(0.025, 0.38, 0.54), clarity * 0.75);
+        vec3 nearSurfaceColor = mix(vec3(0.04, 0.44, 0.62), vec3(0.14, 0.72, 0.86), clarity * 0.82);
+
+        vec3 waterCol = mix(abyssColor, midWaterColor, smoothstep(0.0, 0.52, upFactor));
+        waterCol = mix(waterCol, nearSurfaceColor, smoothstep(0.45, 0.98, upFactor));
         waterCol *= (0.14 + 0.86 * lightLevel) * depthAtten;
 
-        vec3 primaryDir = mix(moonDir, sunDir, sunVis);
-        float sunAlign = max(dot(rayDir, normalize(primaryDir + vec3(0.0, 0.35, 0.0))), 0.0);
-        waterCol += vec3(0.08, 0.34, 0.44) * pow(sunAlign, 6.0) * 0.45 * lightLevel * depthAtten;
+        // 太陽光方向からの前方散乱（ミー散乱の明るいシアン光の広がり）
+        vec3 primaryDir = normalize(mix(moonDir, sunDir, sunVis) + vec3(0.0, 0.55, 0.0));
+        float sunAlign = max(dot(rayDir, primaryDir), 0.0);
+        waterCol += vec3(0.18, 0.68, 0.82) * pow(sunAlign, 3.2) * 0.65 * lightLevel * depthAtten;
+        waterCol += vec3(0.45, 0.88, 0.95) * pow(sunAlign, 12.0) * 0.42 * lightLevel * depthAtten;
 
-        if (rayDir.y > -0.2 && godRayPower > 0.01 && lightLevel > 0.05) {
-          vec2 rayUv = rayDir.xz / (max(rayDir.y, 0.0) + 0.45);
-          float angle = atan(rayUv.y, rayUv.x);
-          float r1 = sin(angle * 7.0 + time * 0.6 + rayUv.x * 1.5);
-          float r2 = cos(angle * 13.0 - time * 0.45 + rayUv.y * 1.8);
-          float r3 = sin(angle * 23.0 + time * 0.8);
-          float rays = pow(clamp((r1 * 0.4 + r2 * 0.35 + r3 * 0.25) * 0.5 + 0.5, 0.0, 1.0), 3.5);
-          float rayMask = smoothstep(-0.15, 0.45, rayDir.y) * smoothstep(0.1, 0.9, sunAlign);
-          waterCol += vec3(0.12, 0.45, 0.54) * rays * rayMask * 0.45 * godRayPower * lightLevel * depthAtten;
+        // 水面から放射状に降り注ぐ繊細なゴッドレイ（光条）
+        if (rayDir.y > -0.35 && godRayPower > 0.01 && lightLevel > 0.05) {
+          vec3 lightPlaneU = normalize(cross(primaryDir, vec3(0.0, 0.0, 1.0) + vec3(0.1, 0.0, 0.0)));
+          vec3 lightPlaneV = cross(primaryDir, lightPlaneU);
+          vec2 proj = vec2(dot(rayDir, lightPlaneU), dot(rayDir, lightPlaneV)) / (max(dot(rayDir, primaryDir), 0.15));
+          float radialAngle = atan(proj.y, proj.x);
+          float radialDist = length(proj);
+
+          float shaft1 = sin(radialAngle * 14.0 + time * 0.45 + radialDist * 1.4);
+          float shaft2 = cos(radialAngle * 27.0 - time * 0.35 + radialDist * 2.1);
+          float shaft3 = sin(radialAngle * 43.0 + time * 0.62);
+          float fineShafts = pow(clamp((shaft1 * 0.42 + shaft2 * 0.33 + shaft3 * 0.25) * 0.5 + 0.5, 0.0, 1.0), 4.2);
+
+          float beamEnvelope = exp(-radialDist * 1.25) * smoothstep(-0.35, 0.35, rayDir.y);
+          vec3 rayTint = mix(vec3(0.14, 0.62, 0.78), vec3(0.55, 0.92, 0.98), fineShafts);
+          waterCol += rayTint * fineShafts * beamEnvelope * 0.95 * godRayPower * lightLevel * depthAtten;
         }
 
         return waterCol;
@@ -1005,9 +1025,9 @@
     `;
 
     // ==========================================
-    // 7. 2Dパノラマスカイバッファ（環境反射用：星空と月も海面に反射！）
+    // 7. 2Dパノラマスカイバッファ（環境反射＆シーン背景用）
     // ==========================================
-    const skyPanoRT = new THREE.WebGLRenderTarget(256, 128, {
+    const skyPanoRT = new THREE.WebGLRenderTarget(512, 256, {
       format: THREE.RGBAFormat,
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
@@ -1015,6 +1035,8 @@
       wrapS: THREE.RepeatWrapping,
       wrapT: THREE.ClampToEdgeWrapping
     });
+    skyPanoRT.texture.mapping = THREE.EquirectangularReflectionMapping;
+
     const panoScene = new THREE.Scene();
     const panoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
@@ -1057,7 +1079,7 @@
 
         void main() {
           float phi = vUv.x * 6.28318530718;
-          float theta = vUv.y * 1.57079632679;
+          float theta = (vUv.y - 0.5) * 3.14159265359;
           vec3 dir = vec3(
             cos(theta) * cos(phi),
             sin(theta),
@@ -1065,7 +1087,7 @@
           );
           vec3 col = renderAtmosphereAndClouds(
             vec3(0.0, 10.0, 0.0), dir, uSunDir, uMoonDir, uMoonPhase, uSkyRotation, uStarIntensity,
-            uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 12, true
+            uTime * uCloudSpeed, uAtmoDensity, uCloudCoverage, uCloudDensity, 14, true
           );
           gl_FragColor = vec4(col, 1.0);
         }
@@ -1073,14 +1095,16 @@
     });
     panoScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), panoMat));
     uniforms.uSkyPanoMap.value = skyPanoRT.texture;
+    scene.environment = skyPanoRT.texture;
 
     // ==========================================
-    // 8. メインのスカイドーム
+    // 8. カメラ追従スカイドーム（WorldMapと分離・クリッピング防止）
     // ==========================================
-    const skyGeo = new THREE.SphereGeometry(3500, 40, 24);
+    const skyGeo = new THREE.SphereGeometry(2800, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      depthTest: false,
       uniforms: {
         uSunDir: uniforms.uSunDir,
         uMoonDir: uniforms.uMoonDir,
@@ -1102,8 +1126,8 @@
       vertexShader: /* glsl */ `
         varying vec3 vWorldDir;
         void main() {
+          vWorldDir = position;
           vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
@@ -1150,10 +1174,13 @@
       `
     });
     const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    skyMesh.name = 'AtmosphereSkyDome';
+    skyMesh.renderOrder = -1000;
+    skyMesh.frustumCulled = false;
     scene.add(skyMesh);
 
     // ==========================================
-    // 9. 非規則オーシャン＆波の衝突・航海航跡シミュレーションシェーダー
+    // 9. 非規則オーシャン＆波の衝突・航海航跡・水面裏スネル窓シェーダー
     // ==========================================
     function createOceanGeometry(size = 2400, segments = 240) {
       const geo = new THREE.PlaneGeometry(size, size, segments, segments);
@@ -1444,9 +1471,9 @@
         }
 
         vec3 sampleSkyPano(vec3 dir) {
-          vec3 d = normalize(vec3(dir.x, abs(dir.y), dir.z));
+          vec3 d = normalize(dir);
           float u = fract(atan(d.z, d.x) * 0.159154943);
-          float v = clamp(asin(clamp(d.y, 0.0, 1.0)) * 0.636619772, 0.005, 0.995);
+          float v = clamp(asin(clamp(d.y, -0.999, 0.999)) * 0.318309886 + 0.5, 0.004, 0.996);
           return texture2D(uSkyPanoMap, vec2(u, v)).rgb;
         }
 
@@ -1505,30 +1532,43 @@
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
           float moonVisibility = smoothstep(-0.05, 0.25, M.y) * (1.0 - sunVisibility);
 
+          // ==========================================
+          // 水中から見上げた水面裏側（IMG_2131のような波のうねり・スネルの窓・煌めき）
+          // ==========================================
           if (!gl_FrontFacing) {
-            vec3 downN = -N;
-            vec3 refracted = refract(-V, downN, 1.333);
+            vec3 downN = normalize(vec3(-N.x * 1.35, -abs(N.y), -N.z * 1.35));
+            vec3 refracted = refract(-V, downN, 0.75);
             vec3 uwVolume = computeUnderwaterVolume(-V, L, M, max(uCameraDepth, 0.2), uWaterClarity, uTime, uGodRays);
 
-            vec3 surfaceView;
             float cosIncident = max(dot(V, downN), 0.0);
-            float snellWindow = smoothstep(0.58, 0.92, cosIncident);
+            float snellWindow = smoothstep(0.32, 0.86, cosIncident);
+            float rippleHighlights = pow(clamp(1.0 - abs(detailN.x * 3.5 + detailN.z * 3.5), 0.0, 1.0), 6.0);
 
+            vec3 surfaceView;
             if (length(refracted) < 0.001 || snellWindow <= 0.001) {
-              surfaceView = uwVolume * 1.12;
+              vec3 internalReflect = reflect(-V, downN);
+              vec3 darkTealMirror = mix(uwVolume * 0.85, vec3(0.02, 0.34, 0.48) * max(sunVisibility, 0.15), 0.55);
+              surfaceView = darkTealMirror + vec3(0.18, 0.65, 0.78) * rippleHighlights * 0.45 * sunVisibility;
             } else {
-              vec3 skyThroughWater = sampleSkyPano(refracted);
-              vec3 waterAbsorption = mix(vec3(0.08, 0.32, 0.48), vec3(0.22, 0.56, 0.68), uWaterClarity);
-              vec3 transmittedSky = clamp(skyThroughWater, 0.0, 1.8) * waterAbsorption;
-              surfaceView = mix(uwVolume * 1.12, transmittedSky, snellWindow * 0.85);
+              vec3 skyThroughWater = sampleSkyPano(vec3(refracted.x, abs(refracted.y) + 0.08, refracted.z));
+              vec3 aquaTransmission = mix(vec3(0.12, 0.58, 0.74), vec3(0.45, 0.88, 0.96), uWaterClarity);
+              vec3 transmittedSky = clamp(skyThroughWater, 0.0, 2.2) * aquaTransmission * 1.25;
+
+              // 水面直下の太陽きらめき（コースティクスと波面の屈折輝点）
+              float sunGlint = pow(max(dot(normalize(refracted), L), 0.0), 28.0) * 1.8 * sunVisibility;
+              float microSparkle = pow(f3, 8.0) * 1.4 * snellWindow * sunVisibility;
+              transmittedSky += vec3(0.75, 0.96, 1.0) * (sunGlint + microSparkle + rippleHighlights * 0.55 * sunVisibility);
+
+              vec3 totalInternalCol = mix(uwVolume * 0.9, vec3(0.03, 0.42, 0.58) * max(sunVisibility, 0.15), 0.62);
+              surfaceView = mix(totalInternalCol, transmittedSky, snellWindow);
             }
 
-            vec3 uwFoamCol = mix(uwVolume, vec3(0.25, 0.58, 0.68) * (0.2 + 0.8 * max(sunVisibility, moonVisibility * 0.4)), 0.65);
-            surfaceView = mix(surfaceView, uwFoamCol, clamp(foam * 0.65, 0.0, 0.75));
+            vec3 uwFoamCol = mix(uwVolume, vec3(0.48, 0.86, 0.94) * (0.25 + 0.75 * max(sunVisibility, moonVisibility * 0.4)), 0.78);
+            surfaceView = mix(surfaceView, uwFoamCol, clamp(foam * 0.72, 0.0, 0.82));
 
-            float uwFog = 1.0 - exp(-vDist * (0.045 / max(uWaterClarity, 0.3)));
-            float nearClipFade = smoothstep(0.05, 0.85, vDist);
-            vec3 finalUwColor = mix(uwVolume * 1.15, mix(surfaceView, uwVolume, clamp(uwFog, 0.0, 1.0)), nearClipFade);
+            float uwFog = 1.0 - exp(-vDist * (0.026 / max(uWaterClarity, 0.3)));
+            float nearClipFade = smoothstep(0.04, 0.75, vDist);
+            vec3 finalUwColor = mix(uwVolume * 1.08, mix(surfaceView, uwVolume, clamp(uwFog, 0.0, 1.0)), nearClipFade);
 
             gl_FragColor = vec4(finalUwColor, 1.0);
             return;
@@ -1539,7 +1579,7 @@
           float fresnel = clamp(F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0), 0.0, 0.98);
 
           vec3 R = reflect(-V, N);
-          vec3 skyReflection = sampleSkyPano(R);
+          vec3 skyReflection = sampleSkyPano(vec3(R.x, abs(R.y), R.z));
 
           vec3 zenithAtmo = computePhysicalAtmosphere(vec3(0.0, 0.9, 0.0), L, M, uAtmoDensity);
           float ambientBoost = clamp(length(zenithAtmo) * 0.85, 0.06, 1.45);
@@ -1591,7 +1631,7 @@
 
           if (uSubmergeBlend > 0.001) {
             vec3 uwVolume = computeUnderwaterVolume(-V, L, M, uCameraDepth, uWaterClarity, uTime, uGodRays);
-            float uwFog = 1.0 - exp(-vDist * 0.035);
+            float uwFog = 1.0 - exp(-vDist * 0.032);
             vec3 submergedSurface = mix(color, uwVolume, clamp(uwFog, 0.0, 1.0));
             color = mix(color, submergedSurface, uSubmergeBlend);
           }
@@ -1602,7 +1642,9 @@
     });
 
     const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    scene.add(oceanMesh);
+    oceanMesh.name = 'OceanWaterSurface';
+    oceanMesh.userData.isWorldMapTerrain = true;
+    worldMapGroup.add(oceanMesh);
 
     // ==========================================
     // 10. 3Dモデル内「旗」メッシュ自動検知＆風揺れ/垂れ下がり物理システム
@@ -1646,7 +1688,7 @@
     }
 
     function scanSceneForFlagMeshes() {
-      scene.traverse((obj) => {
+      worldMapGroup.traverse((obj) => {
         if (obj.isMesh && isFlagObjectName(obj)) {
           registerFlagMesh(obj);
         }
@@ -1658,7 +1700,7 @@
     let lastWakeSampleTime = -999;
 
     function isWakeEligibleModel(obj) {
-      if (!obj || obj === oceanMesh || obj === skyMesh || obj === marineSnow) return false;
+      if (!obj || obj === oceanMesh || obj === skyMesh || obj === marineSnow || obj === underwaterBubbles) return false;
       return Boolean(obj.userData && obj.userData.sailsOcean);
     }
 
@@ -1671,10 +1713,10 @@
       });
     }
 
-    // 外部3Dモデル（GLTF/FBX/OBJ等）をシーンに追加した際に自動スキャンするヘルパー
+    // 外部3Dモデル（GLTF/FBX/OBJ等）をワールドマップに追加するヘルパー
     window.add3DModelToScene = function(modelRoot) {
       if (!modelRoot) return;
-      scene.add(modelRoot);
+      worldMapGroup.add(modelRoot);
       modelRoot.traverse((child) => {
         if (child.isMesh && isFlagObjectName(child)) {
           registerFlagMesh(child);
@@ -1683,8 +1725,20 @@
       registerWakeObjectsFrom(modelRoot);
     };
 
+    // 外部GLBビューア連携用グローバルAPI
+    window.OceanWorldEngine = {
+      scene,
+      worldMapGroup,
+      camera,
+      renderer,
+      controls,
+      params,
+      getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
+      addModel: window.add3DModelToScene
+    };
+
     function updateNavigationWakes(elapsed) {
-      scene.traverse((obj) => {
+      worldMapGroup.traverse((obj) => {
         if (isWakeEligibleModel(obj) && !trackedWakeObjects.includes(obj)) {
           trackedWakeObjects.push(obj);
         }
@@ -1740,9 +1794,9 @@
     }
 
     function spawnSampleVoyageShipModel() {
-      const existing = scene.getObjectByName('3Dモデル_航海船と旗');
+      const existing = worldMapGroup.getObjectByName('3Dモデル_航海船と旗');
       if (existing) {
-        scene.remove(existing);
+        worldMapGroup.remove(existing);
         for (let i = trackedWakeObjects.length - 1; i >= 0; i--) {
           if (trackedWakeObjects[i] === existing) {
             trackedWakeObjects.splice(i, 1);
@@ -1807,7 +1861,6 @@
       if (registeredFlagMeshes.length === 0) return;
 
       const wind = clampWindSpeed(params.windSpeed);
-      // 風速 0.5 未満は垂れ下がり（droopFactor = 1.0）、0.5 以上で徐々にたなびき始める
       const flutterRatio = THREE.MathUtils.clamp((wind - FLAG_FLUTTER_START_WIND) / 0.85, 0.0, 1.0);
       const droopFactor = 1.0 - flutterRatio;
       const flutterPower = flutterRatio * Math.min(wind / 1.1, 2.0);
@@ -1831,22 +1884,18 @@
           const bz = basePositions[idx + 2];
 
           const coord = useXAxis ? bx : bz;
-          // 0.0 = ポール根元（固定）、1.0 = 旗の先端
           const t = THREE.MathUtils.clamp((coord - minCoord) / span, 0.0, 1.0);
           const hangCurve = Math.pow(t, 1.15);
           const bendWeight = t * t;
 
-          // 風速 0.5 以上で始まる進行波（たなびき）
           const wavePhase = t * 7.5 - elapsed * (2.2 + wind * 5.2) + i * 1.7;
           const waveAmp = bendWeight * 0.24 * flutterPower;
           const ripple = Math.sin(wavePhase) * waveAmp;
           const crossRipple = Math.cos(wavePhase * 0.72 + 1.1) * waveAmp * 0.55;
 
-          // 垂れ下がり時（IMG_2121.webpのようにポールから真下へ布が沿って垂れる）
           const hangDepth = hangCurve * (span * 0.94) * droopFactor;
           const hangSway = Math.sin(elapsed * 1.6 + t * 3.2 + i) * hangCurve * 0.06 * droopFactor;
 
-          // 風速 0.5 以上で風下方向へたなびいて持ち上がる変位
           const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5) * flutterRatio;
           const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * flutterRatio;
 
@@ -1871,11 +1920,10 @@
       }
     }
 
-    // 3Dモデル内に「旗」メッシュがある場合を想定したサンプル旗モデル生成関数（UIボタンから配置可能）
     function spawnSampleFlagModel() {
-      const existing = scene.getObjectByName('3Dモデル_港の旗');
+      const existing = worldMapGroup.getObjectByName('3Dモデル_港の旗');
       if (existing) {
-        scene.remove(existing);
+        worldMapGroup.remove(existing);
         for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
           if (registeredFlagMeshes[i].mesh.parent === existing) {
             registeredFlagMeshes.splice(i, 1);
@@ -1906,22 +1954,25 @@
     }
 
     // ==========================================
-    // 11. 水中マリンスノーパーティクル
+    // 11. 水中マリンスノー＆気泡パーティクル（IMG_2131のような水面下の煌めく泡）
     // ==========================================
-    const particleCount = 1200;
+    const particleCount = 1600;
     const particleGeo = new THREE.BufferGeometry();
     const particlePositions = new Float32Array(particleCount * 3);
     const particlePhases = new Float32Array(particleCount);
+    const particleSizes = new Float32Array(particleCount);
 
     for (let i = 0; i < particleCount; i++) {
-      particlePositions[i * 3 + 0] = (Math.random() - 0.5) * 90;
-      particlePositions[i * 3 + 1] = -Math.random() * 45 - 0.5;
-      particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 90;
+      particlePositions[i * 3 + 0] = (Math.random() - 0.5) * 65;
+      particlePositions[i * 3 + 1] = -Math.pow(Math.random(), 1.4) * 32 - 0.2;
+      particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 65;
       particlePhases[i] = Math.random() * Math.PI * 2;
+      particleSizes[i] = 0.6 + Math.random() * 1.4;
     }
 
     particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
     particleGeo.setAttribute('aPhase', new THREE.BufferAttribute(particlePhases, 1));
+    particleGeo.setAttribute('aSize', new THREE.BufferAttribute(particleSizes, 1));
 
     const particleMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -1935,18 +1986,21 @@
       },
       vertexShader: /* glsl */ `
         attribute float aPhase;
+        attribute float aSize;
         uniform float uTime;
         varying float vAlpha;
+        varying float vDepthFade;
         void main() {
           vec3 pos = position;
-          pos.y += sin(uTime * 0.7 + aPhase) * 0.6;
-          pos.x += cos(uTime * 0.5 + aPhase * 1.3) * 0.5;
-          pos.z += sin(uTime * 0.6 + aPhase * 0.8) * 0.5;
+          pos.y += sin(uTime * 0.85 + aPhase) * 0.45 + mod(uTime * 0.35 + aPhase, 3.0) * 0.35;
+          pos.x += cos(uTime * 0.55 + aPhase * 1.3) * 0.42;
+          pos.z += sin(uTime * 0.62 + aPhase * 0.8) * 0.42;
 
           vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
           float dist = -mvPos.z;
-          vAlpha = smoothstep(45.0, 5.0, dist) * smoothstep(0.5, 2.5, dist) * 0.45;
-          gl_PointSize = clamp(28.0 / max(dist, 1.0), 1.0, 4.5);
+          vDepthFade = exp(max(pos.y, -35.0) * 0.085);
+          vAlpha = smoothstep(38.0, 3.0, dist) * smoothstep(0.3, 1.8, dist) * (0.35 + 0.55 * vDepthFade);
+          gl_PointSize = clamp((34.0 * aSize) / max(dist, 1.0), 1.2, 6.5);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
@@ -1955,21 +2009,24 @@
         uniform vec3 uSunDir;
         uniform vec3 uMoonDir;
         varying float vAlpha;
+        varying float vDepthFade;
         void main() {
           if (uSubmergeBlend < 0.05) discard;
           vec2 c = gl_PointCoord - 0.5;
           float r = dot(c, c);
           if (r > 0.25) discard;
-          float soft = smoothstep(0.25, 0.0, r);
+          float soft = pow(smoothstep(0.25, 0.0, r), 1.6);
           float lightVis = max(smoothstep(-0.1, 0.3, uSunDir.y), smoothstep(-0.05, 0.3, uMoonDir.y) * 0.35);
-          vec3 col = vec3(0.45, 0.85, 0.92) * (0.2 + 0.8 * lightVis);
+          vec3 col = mix(vec3(0.35, 0.78, 0.90), vec3(0.85, 0.98, 1.0), vDepthFade) * (0.2 + 0.85 * lightVis);
           gl_FragColor = vec4(col, vAlpha * soft * uSubmergeBlend);
         }
       `
     });
 
     const marineSnow = new THREE.Points(particleGeo, particleMat);
-    scene.add(marineSnow);
+    marineSnow.name = 'UnderwaterMicroBubbles';
+    worldMapGroup.add(marineSnow);
+    const underwaterBubbles = marineSnow;
 
     // ==========================================
     // 12. CPU側 波高サンプリング
@@ -2159,11 +2216,11 @@
     waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(false); });
 
     const uwFolder = gui.addFolder('Underwater');
-    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.0, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false); });
+    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.5, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false); });
     uwFolder.add({ dive: () => {
       params.autoFly = false;
-      camera.position.set(0, -6, 18);
-      controls.target.set(0, -2, 0);
+      camera.position.set(0, -4.5, 16);
+      controls.target.set(0, -1.2, 0);
       controls.update();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
       syncStateToURL(true);
@@ -2242,13 +2299,15 @@
         controls.target.set(0, 2.2, 0);
       }
 
-      scene.traverse((obj) => {
+      worldMapGroup.traverse((obj) => {
         if (typeof obj.userData?.onTick === 'function') {
           obj.userData.onTick(elapsed, dt);
         }
       });
 
       controls.update();
+      skyMesh.position.copy(camera.position);
+
       updateNavigationWakes(elapsed);
       updateFlagMeshes(elapsed);
 
