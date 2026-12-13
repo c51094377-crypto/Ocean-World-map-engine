@@ -1732,7 +1732,7 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル空間ローダー＆差分加算式・純粋波揺れ（外部移動と競合しない）
+    // 10. 3Dモデル空間ローダー＆非振動・波浮力・傾斜（外部ビューワーの毎フレーム座標リセットに対応）
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
@@ -1816,6 +1816,7 @@
         appliedWaveY: 0,
         appliedPitch: 0,
         appliedRoll: 0,
+        lastFinalY: modelRoot.position.y,
         lastWakePos: new THREE.Vector2(modelRoot.position.x, modelRoot.position.z),
         lastWakeTime: -999
       };
@@ -1827,10 +1828,10 @@
       if (!modelRoot) return;
       const body = registerBuoyantBody(modelRoot);
       if (body) {
-        modelRoot.position.y -= body.appliedWaveY;
         body.appliedWaveY = 0;
         body.appliedPitch = 0;
         body.appliedRoll = 0;
+        body.lastFinalY = params.modelY;
       }
       modelRoot.scale.setScalar(params.modelScale);
       modelRoot.position.set(params.modelX, params.modelY, params.modelZ);
@@ -1997,7 +1998,7 @@
     };
 
     // ==========================================
-    // 差分加算式の純粋波浮力・傾斜（外部ビューワーの移動と一切ケンカせず宙に浮かない）
+    // 非振動・波浮力＆傾斜（外部による毎フレームYリセットでも発振・浮遊しない）
     // ==========================================
     function updateBuoyancyAndWaveContact(elapsed, dt) {
       for (let i = 0; i < loadedModelsGroup.children.length; i++) {
@@ -2018,15 +2019,17 @@
         const obj = body.obj;
         if (!obj || !obj.parent) continue;
 
-        // 前フレームで自分が足した波の変位をいったん戻し、純粋な基準高さを取り出す
-        const currentBaseY = obj.position.y - body.appliedWaveY;
+        // 外部スクリプトが前フレームのYを上書きリセットしたか判定し、基準高さ(baseY)を正確に取得
+        const wasOverwrittenExternally = Math.abs(obj.position.y - body.lastFinalY) > 1e-4;
+        const baseY = wasOverwrittenExternally ? obj.position.y : (obj.position.y - body.appliedWaveY);
         const currentYaw = obj.rotation.y;
 
         if (!params.autoWaveContact && !obj.userData.sailsOcean) {
           body.appliedWaveY = THREE.MathUtils.lerp(body.appliedWaveY, 0, smoothAlpha);
           body.appliedPitch = THREE.MathUtils.lerp(body.appliedPitch, 0, smoothAlpha);
           body.appliedRoll = THREE.MathUtils.lerp(body.appliedRoll, 0, smoothAlpha);
-          obj.position.y = currentBaseY + body.appliedWaveY;
+          obj.position.y = baseY + body.appliedWaveY;
+          body.lastFinalY = obj.position.y;
           obj.rotation.order = 'YXZ';
           obj.rotation.y = currentYaw;
           obj.rotation.x = body.appliedPitch;
@@ -2043,7 +2046,6 @@
         const sx = Math.max(body.metrics.halfSpanX, 0.8);
         const sz = Math.max(body.metrics.halfSpanZ, 1.2);
 
-        // 純粋な外洋波（航跡を除く）のみを5点サンプリング
         const hCenter = getBaseWaveHeight(wx, wz, elapsed);
         const hBow = getBaseWaveHeight(wx + sinY * sz, wz + cosY * sz, elapsed);
         const hStern = getBaseWaveHeight(wx - sinY * sz, wz - cosY * sz, elapsed);
@@ -2059,13 +2061,13 @@
         body.appliedPitch = THREE.MathUtils.lerp(body.appliedPitch, targetPitch, smoothAlpha);
         body.appliedRoll = THREE.MathUtils.lerp(body.appliedRoll, targetRoll, smoothAlpha);
 
-        obj.position.y = currentBaseY + body.appliedWaveY;
+        obj.position.y = baseY + body.appliedWaveY;
+        body.lastFinalY = obj.position.y;
         obj.rotation.order = 'YXZ';
         obj.rotation.y = currentYaw;
         obj.rotation.x = body.appliedPitch;
         obj.rotation.z = body.appliedRoll;
 
-        // 実際に水平移動したときのみ航跡を発生
         const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
         if (movedDist > 1.2 && (movedDist / safeDt) > 1.2 && elapsed - body.lastWakeTime >= 0.2) {
           wakeSamples.push({ x: wx, z: wz, t: elapsed });
