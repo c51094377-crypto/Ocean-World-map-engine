@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>3D World Map & Photorealistic Ocean Spatial Engine</title>
   <meta name="application-name" content="3DWorldMapEngine" />
-  <meta name="description" content="Interactive 3D World Map Spatial Scene supporting direct 3D model loading (GLTF/GLB/OBJ) into world coordinates." />
+  <meta name="description" content="Interactive 3D World Map Spatial Scene with automatic wave contact detection and ship buoyancy/pitch/roll simulation." />
   <style>
     * {
       margin: 0;
@@ -124,11 +124,11 @@
 <body data-scene-role="world-map" data-spatial-engine="threejs">
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>3D WORLD MAP & OCEAN SPATIAL ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span><br />
-    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム / 3Dモデル(.glb/.gltf)ドロップ配置対応
+    <strong>3D WORLD MAP & OCEAN SPATIAL ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span> <span id="buoyancy-display"></span><br />
+    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム / 3Dモデル(.glb/.gltf)ドロップ配置・波接触自動揺れ対応
   </div>
   <button id="show-ui-btn">UIを表示</button>
-  <div id="toast">シーンURLをクリップボードにコピーしました！</div>
+  <div id="toast">ワールドマップURLをクリップボードにコピーしました！</div>
   <div id="drop-zone-overlay">🌍 3Dモデル（.glb / .gltf）をドロップしてワールド空間に配置</div>
 
   <script type="importmap">
@@ -205,7 +205,9 @@
       modelY: 0.0,
       modelZ: 0.0,
       modelRotY: 0.0,
-      modelFloat: false,
+      autoWaveContact: true,
+      buoyancySway: 1.15,
+      buoyancyDraft: 0.22,
       soundVolume: 0.70,
       timeOfDay: 16.2,
       dayNightCycle: false,
@@ -263,10 +265,8 @@
       if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
       if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
       if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
-      // 常にデフォルトはワールドマップ空間モード（明示的な bg 指定時のみ背景扱い可）
       params.worldMapMode = p.get('mode') !== 'bg' && p.get('mode') !== 'background';
 
-      // 3Dモデル自動読み込みパラメータ（model / gltf / glb / sceneUrl のいずれにも対応）
       const incomingModel = p.get('model') || p.get('gltf') || p.get('glb') || p.get('sceneUrl') || '';
       if (incomingModel) params.modelUrl = incomingModel;
       params.modelScale = num('mscale', params.modelScale);
@@ -274,7 +274,9 @@
       params.modelY = num('my', params.modelY);
       params.modelZ = num('mz', params.modelZ);
       params.modelRotY = num('mrot', params.modelRotY);
-      if (p.has('mfloat')) params.modelFloat = p.get('mfloat') === '1' || p.get('mfloat') === 'true';
+      if (p.has('wcontact')) params.autoWaveContact = p.get('wcontact') !== '0' && p.get('wcontact') !== 'false';
+      params.buoyancySway = num('sway', params.buoyancySway);
+      params.buoyancyDraft = num('draft', params.buoyancyDraft);
 
       params.soundVolume = num('vol', params.soundVolume);
       params.timeOfDay = num('time', params.timeOfDay);
@@ -328,8 +330,10 @@
         if (params.modelY !== 0.0) p.set('my', params.modelY.toFixed(2));
         if (params.modelZ !== 0.0) p.set('mz', params.modelZ.toFixed(2));
         if (params.modelRotY !== 0.0) p.set('mrot', Math.round(params.modelRotY));
-        if (params.modelFloat) p.set('mfloat', '1');
       }
+      if (!params.autoWaveContact) p.set('wcontact', '0');
+      if (params.buoyancySway !== 1.15) p.set('sway', params.buoyancySway.toFixed(2));
+      if (params.buoyancyDraft !== 0.22) p.set('draft', params.buoyancyDraft.toFixed(2));
       if (params.preset !== 'Custom') {
         const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
         p.set('preset', revAlias ? revAlias[0] : params.preset);
@@ -542,17 +546,15 @@
     scene.userData = {
       isWorldMap: true,
       role: 'world-map',
-      description: '3D Spatial World Map Environment with interactive terrain, ocean, and external 3D model host'
+      description: '3D Spatial World Map Environment with automatic wave contact buoyancy & pitch/roll simulation'
     };
 
-    // ワールドマップルート（すべての地形・海面・読み込まれた3Dモデル景色がこの3D空間に配置される）
     const worldMapGroup = new THREE.Group();
     worldMapGroup.name = 'WorldMap';
     worldMapGroup.userData.isWorldMap = true;
     worldMapGroup.userData.role = 'world-space-root';
     scene.add(worldMapGroup);
 
-    // 外部3Dモデル（景色・島・建築物・オブジェクト）を格納する専用空間ノード
     const loadedModelsGroup = new THREE.Group();
     loadedModelsGroup.name = 'WorldSpaceModels';
     loadedModelsGroup.userData.isWorldSpaceModels = true;
@@ -691,6 +693,7 @@
 
     const clockDisplayEl = document.getElementById('clock-display');
     const windDisplayEl = document.getElementById('wind-display');
+    const buoyancyDisplayEl = document.getElementById('buoyancy-display');
 
     function updateWindUniforms() {
       params.windSpeed = clampWindSpeed(params.windSpeed);
@@ -1112,7 +1115,7 @@
     `;
 
     // ==========================================
-    // 7. 2Dパノラマスカイバッファ（環境反射＆IBl専用）
+    // 7. 2Dパノラマスカイバッファ（環境反射＆IBL専用）
     // ==========================================
     const skyPanoRT = new THREE.WebGLRenderTarget(512, 256, {
       format: THREE.RGBAFormat,
@@ -1381,7 +1384,7 @@
           wakeFoamOut = 0.0;
           wakeTurbidityOut = 0.0;
           wakeCollisionOut = 0.0;
-          if (uWakeCount <= 1 || uWakeStrength <= 0.001) return;
+          if (uWakeCount <= 0 || uWakeStrength <= 0.001) return;
 
           float roughnessDamping = mix(1.0, 0.36, clamp(roughFactor, 0.0, 1.0));
           float maxAge = mix(20.0, 6.5, clamp(roughFactor, 0.0, 1.0)) * max(uWakePersistence, 0.15);
@@ -1729,7 +1732,7 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル空間ローダー＆ワールド空間統合エンジン（GLTF/GLB/OBJ/D&D/URL対応）
+    // 10. 3Dモデル空間ローダー＆自動波接触・船体揺れ物理シミュレーター
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
@@ -1780,35 +1783,78 @@
       });
     }
 
-    const trackedWakeObjects = [];
+    // 波接触・船体浮力シミュレーション管理リスト
+    const buoyantBodies = [];
     const wakeSamples = [];
     let lastWakeSampleTime = -999;
 
-    function isWakeEligibleModel(obj) {
-      if (!obj || obj === oceanMesh || obj === skyMesh || obj === marineSnow || obj === underwaterBubbles) return false;
-      return Boolean(obj.userData && obj.userData.sailsOcean);
+    function computeModelBuoyancyMetrics(modelRoot) {
+      modelRoot.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(modelRoot);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      if (!box.isEmpty()) {
+        box.getSize(size);
+        box.getCenter(center);
+      } else {
+        size.set(4, 2, 6);
+        center.copy(modelRoot.position);
+      }
+      // モデル底面から基準原点までのオフセットと、船首尾・左右舷のサンプリング半径
+      const bottomOffset = modelRoot.position.y - box.min.y;
+      const halfSpanX = Math.max(size.x * 0.42, 0.8);
+      const halfSpanZ = Math.max(size.z * 0.42, 1.2);
+      const height = Math.max(size.y, 0.5);
+
+      return {
+        bottomOffset: Number.isFinite(bottomOffset) ? bottomOffset : 0,
+        halfSpanX,
+        halfSpanZ,
+        height
+      };
     }
 
-    function registerWakeObjectsFrom(root) {
-      if (!root) return;
-      root.traverse((obj) => {
-        if (obj.isObject3D && isWakeEligibleModel(obj) && !trackedWakeObjects.includes(obj)) {
-          trackedWakeObjects.push(obj);
-        }
-      });
+    function registerBuoyantBody(modelRoot) {
+      if (!modelRoot) return;
+      const existing = buoyantBodies.find(b => b.obj === modelRoot);
+      const metrics = computeModelBuoyancyMetrics(modelRoot);
+      if (existing) {
+        existing.metrics = metrics;
+        existing.baseY = modelRoot.position.y;
+        existing.baseYaw = modelRoot.rotation.y;
+        return existing;
+      }
+
+      const entry = {
+        obj: modelRoot,
+        metrics,
+        baseY: modelRoot.position.y,
+        baseYaw: modelRoot.rotation.y,
+        isTouchingWave: false,
+        smoothY: modelRoot.position.y,
+        smoothPitch: 0,
+        smoothRoll: 0,
+        smoothYawOffset: 0,
+        lastWakePos: new THREE.Vector2(modelRoot.position.x, modelRoot.position.z),
+        lastWakeTime: -999
+      };
+      buoyantBodies.push(entry);
+      return entry;
     }
 
     function applyTransformToLoadedModel(modelRoot) {
       if (!modelRoot) return;
       modelRoot.scale.setScalar(params.modelScale);
       modelRoot.position.set(params.modelX, params.modelY, params.modelZ);
-      modelRoot.rotation.y = THREE.MathUtils.degToRad(params.modelRotY);
-      modelRoot.userData.sailsOcean = params.modelFloat;
-      if (params.modelFloat && !trackedWakeObjects.includes(modelRoot)) {
-        trackedWakeObjects.push(modelRoot);
-      } else if (!params.modelFloat) {
-        const idx = trackedWakeObjects.indexOf(modelRoot);
-        if (idx !== -1) trackedWakeObjects.splice(idx, 1);
+      modelRoot.rotation.set(0, THREE.MathUtils.degToRad(params.modelRotY), 0);
+
+      const body = registerBuoyantBody(modelRoot);
+      if (body) {
+        body.baseY = params.modelY;
+        body.baseYaw = THREE.MathUtils.degToRad(params.modelRotY);
+        body.smoothY = params.modelY;
+        body.smoothPitch = 0;
+        body.smoothRoll = 0;
       }
     }
 
@@ -1817,6 +1863,8 @@
       modelRoot.userData.isWorldSpaceModel = true;
       if (options.replacePrevious && currentExternalModel) {
         loadedModelsGroup.remove(currentExternalModel);
+        const idx = buoyantBodies.findIndex(b => b.obj === currentExternalModel);
+        if (idx !== -1) buoyantBodies.splice(idx, 1);
       }
       loadedModelsGroup.add(modelRoot);
       currentExternalModel = modelRoot;
@@ -1828,13 +1876,15 @@
           const center = new THREE.Vector3();
           box.getSize(size);
           box.getCenter(center);
-          // 巨大な地形・景色モデルも小規模オブジェクトもワールド空間に自然に収める
           const maxDim = Math.max(size.x, size.y, size.z);
           if (maxDim > 0 && (maxDim < 2.0 || maxDim > 260.0)) {
             const targetSize = maxDim > 260.0 ? 140.0 : 14.0;
             params.modelScale = Number((targetSize / maxDim).toFixed(2));
           }
           modelRoot.position.sub(new THREE.Vector3(center.x, box.min.y, center.z));
+          params.modelX = 0;
+          params.modelY = 0;
+          params.modelZ = 0;
         }
       }
 
@@ -1852,7 +1902,6 @@
           }
         }
       });
-      registerWakeObjectsFrom(modelRoot);
       return modelRoot;
     };
 
@@ -1864,7 +1913,7 @@
       return new Promise((resolve, reject) => {
         const onLoaded = (rootObj) => {
           const placed = window.add3DModelToScene(rootObj, options);
-          showToastMessage('🌍 3Dモデル景色をワールド空間に配置しました');
+          showToastMessage('🌍 3Dモデルをワールド空間に配置（波接触自動検知ON）');
           syncStateToURL(true);
           window.parent?.postMessage({ type: 'WORLD_MAP_MODEL_LOADED', url: cleanUrl }, '*');
           resolve(placed);
@@ -1879,18 +1928,15 @@
         if (lower.endsWith('.obj')) {
           objLoader.load(cleanUrl, onLoaded, undefined, onError);
         } else {
-          // .glb / .gltf / blob URL / 拡張子なしCDN URL は GLTFLoader で空間ロード
           gltfLoader.load(cleanUrl, (gltf) => onLoaded(gltf.scene || gltf.scenes[0]), undefined, onError);
         }
       });
     }
 
-    // 起動時にURLへ ?model=... が指定されていれば自動的にワールド空間へロード
     if (params.modelUrl) {
       load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
     }
 
-    // ドラッグ＆ドロップでローカルの .glb / .gltf / .obj をワールド空間に直接配置
     const dropOverlay = document.getElementById('drop-zone-overlay');
     window.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -1909,17 +1955,16 @@
       if (nameLower.endsWith('.obj')) {
         objLoader.load(blobUrl, (obj) => {
           window.add3DModelToScene(obj, { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌍 「${file.name}」をワールド空間に配置しました`);
+          showToastMessage(`🌍 「${file.name}」を配置（波に触れると自動で揺れます）`);
         });
       } else {
         gltfLoader.load(blobUrl, (gltf) => {
           window.add3DModelToScene(gltf.scene || gltf.scenes[0], { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌍 「${file.name}」をワールド空間に配置しました`);
+          showToastMessage(`🌍 「${file.name}」を配置（波に触れると自動で揺れます）`);
         });
       }
     });
 
-    // 親ウィンドウ・他AIとの postMessage 双方向プロトコル（背景ではなく3D空間として連携）
     window.addEventListener('message', (event) => {
       const data = event.data;
       if (!data || typeof data !== 'object') return;
@@ -1929,7 +1974,7 @@
         if (typeof data.x === 'number') params.modelX = data.x;
         if (typeof data.y === 'number') params.modelY = data.y;
         if (typeof data.z === 'number') params.modelZ = data.z;
-        if (typeof data.float === 'boolean') params.modelFloat = data.float;
+        if (typeof data.autoWaveContact === 'boolean') params.autoWaveContact = data.autoWaveContact;
         load3DModelFromUrl(data.url, { replacePrevious: data.replace !== false, autoFitToWorld: data.autoFit !== false });
       } else if (data.type === 'QUERY_WORLD_MAP_CAPABILITIES') {
         event.source?.postMessage({
@@ -1937,19 +1982,20 @@
           role: 'world-map',
           isBackgroundOnly: false,
           supports3DModelLoading: true,
+          autoWaveContactBuoyancy: true,
           supportedFormats: ['glb', 'gltf', 'obj'],
           api: ['loadModel(url)', 'addModel(object3D)', 'getWaveHeight(x, z)']
         }, '*');
       }
     });
 
-    // 起動時に親フレームへ「3Dワールドマップ空間エンジン」であることを自己申告
     try {
       window.parent?.postMessage({
         type: 'WORLD_MAP_READY',
         role: 'world-map',
         isBackgroundOnly: false,
-        supports3DModelLoading: true
+        supports3DModelLoading: true,
+        autoWaveContactBuoyancy: true
       }, '*');
     } catch (_) {}
 
@@ -1968,40 +2014,140 @@
       loadModel: load3DModelFromUrl
     };
 
-    function updateNavigationWakes(elapsed) {
-      worldMapGroup.traverse((obj) => {
-        if (isWakeEligibleModel(obj) && !trackedWakeObjects.includes(obj)) {
-          trackedWakeObjects.push(obj);
+    // ==========================================
+    // 波接触自動検知＆船体ピッチ・ロール・ヒーブ物理シミュレーション
+    // ==========================================
+    function updateBuoyancyAndWaveContact(elapsed, dt) {
+      // loadedModelsGroup 内に直接追加された外部モデルも自動登録
+      for (let i = 0; i < loadedModelsGroup.children.length; i++) {
+        const child = loadedModelsGroup.children[i];
+        if (!buoyantBodies.some(b => b.obj === child)) {
+          registerBuoyantBody(child);
         }
-      });
+      }
 
       const effWind = clampWindSpeed(params.windSpeed);
       const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
-      const worldPos = new THREE.Vector3();
+      const swayStrength = Math.max(0, params.buoyancySway);
+      const lerpAlpha = 1.0 - Math.exp(-dt * 6.5);
 
-      for (let i = 0; i < trackedWakeObjects.length; i++) {
-        const boat = trackedWakeObjects[i];
-        boat.getWorldPosition(worldPos);
-        const waveY = getExactWaveHeight(worldPos.x, worldPos.z, elapsed);
-        const draft = boat.userData?.draftOffset ?? 0.35;
-        boat.position.y = waveY + draft;
-        if (roughFactor > 0.05) {
-          boat.rotation.z = Math.sin(elapsed * 2.6 + i) * 0.09 * roughFactor;
-          boat.rotation.x = Math.cos(elapsed * 2.1 + i * 1.4) * 0.06 * roughFactor;
+      let activeTouchCount = 0;
+
+      for (let i = 0; i < buoyantBodies.length; i++) {
+        const body = buoyantBodies[i];
+        const obj = body.obj;
+        if (!obj || !obj.parent) continue;
+
+        if (!params.autoWaveContact && !obj.userData.sailsOcean) {
+          body.isTouchingWave = false;
+          obj.position.y = body.baseY;
+          obj.rotation.set(0, body.baseYaw, 0);
+          continue;
         }
-        boat.updateMatrixWorld(true);
 
-        if (elapsed - lastWakeSampleTime >= 0.14) {
-          const prev = wakeSamples[wakeSamples.length - 1];
-          const movedDist = prev ? Math.hypot(worldPos.x - prev.x, worldPos.z - prev.z) : 999;
-          if (movedDist > 0.35) {
-            const sway = roughFactor * Math.sin(elapsed * 2.4) * 0.85;
-            wakeSamples.push({ x: worldPos.x + sway, z: worldPos.z - sway * 0.6, t: elapsed });
-            if (wakeSamples.length > MAX_WAKE_POINTS) {
-              wakeSamples.shift();
-            }
-            lastWakeSampleTime = elapsed;
+        const wx = obj.position.x;
+        const wz = obj.position.z;
+        const yaw = body.baseYaw;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+
+        const sx = body.metrics.halfSpanX;
+        const sz = body.metrics.halfSpanZ;
+
+        // 船首・船尾（ローカルZ方向）と右舷・左舷（ローカルX方向）のワールド座標を計算
+        const bowX = wx + sinY * sz;
+        const bowZ = wz + cosY * sz;
+        const sternX = wx - sinY * sz;
+        const sternZ = wz - cosY * sz;
+
+        const portX = wx + cosY * sx;
+        const portZ = wz - sinY * sx;
+        const stbdX = wx - cosY * sx;
+        const stbdZ = wz + sinY * sx;
+
+        // 5点（中央・船首・船尾・左舷・右舷）の波高をサンプリング
+        const hCenter = getExactWaveHeight(wx, wz, elapsed);
+        const hBow = getExactWaveHeight(bowX, bowZ, elapsed);
+        const hStern = getExactWaveHeight(sternX, sternZ, elapsed);
+        const hPort = getExactWaveHeight(portX, portZ, elapsed);
+        const hStbd = getExactWaveHeight(stbdX, stbdZ, elapsed);
+
+        const avgWaveY = (hCenter * 2.0 + hBow + hStern + hPort + hStbd) / 6.0;
+        const maxLocalWaveY = Math.max(hCenter, hBow, hStern, hPort, hStbd);
+
+        // モデルの底面高度が波の峰に触れているか（または海面下にあるか）自動判定
+        const restingBottomY = body.baseY - body.metrics.bottomOffset;
+        const contactMargin = 0.45 + params.waveHeight * 0.25;
+        const touchesWave = Boolean(obj.userData.sailsOcean) || (restingBottomY <= maxLocalWaveY + contactMargin);
+
+        if (touchesWave) {
+          body.isTouchingWave = true;
+          activeTouchCount++;
+
+          // 喫水（沈み込み量）を考慮した目標浮上Y座標
+          const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
+          const targetY = avgWaveY + body.metrics.bottomOffset - draftDepth;
+
+          // 波面勾配から縦揺れ（ピッチ）と横揺れ（ロール）を算出
+          const pitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
+          const rollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
+
+          // 固有周期のうねり揺れと風波のマイクロ揺れを合成
+          const naturalRoll = Math.sin(elapsed * (1.45 + effWind * 0.35) + i * 1.7) * (0.035 + roughFactor * 0.085);
+          const naturalPitch = Math.cos(elapsed * (1.15 + effWind * 0.28) + i * 2.3) * (0.025 + roughFactor * 0.065);
+          const yawDrift = Math.sin(elapsed * 0.72 + i * 1.1) * (0.02 + roughFactor * 0.055) * swayStrength;
+
+          const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.85 + naturalPitch) * swayStrength, -0.42, 0.42);
+          const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.95 + naturalRoll) * swayStrength, -0.48, 0.48);
+
+          body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, lerpAlpha);
+          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, lerpAlpha);
+          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, lerpAlpha);
+          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, yawDrift, lerpAlpha);
+
+          obj.position.y = body.smoothY;
+          obj.rotation.order = 'YXZ';
+          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+          obj.rotation.x = body.smoothPitch;
+          obj.rotation.z = body.smoothRoll;
+
+          // 波と接触しているモデルの周囲・移動軌跡に航跡と波紋の白波を自動生成
+          const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
+          if (movedDist > 0.35 && elapsed - body.lastWakeTime >= 0.14) {
+            wakeSamples.push({ x: wx, z: wz, t: elapsed });
+            if (wakeSamples.length > MAX_WAKE_POINTS) wakeSamples.shift();
+            body.lastWakePos.set(wx, wz);
+            body.lastWakeTime = elapsed;
+          } else if (elapsed - body.lastWakeTime >= 0.48 && (Math.abs(targetPitch) + Math.abs(targetRoll) > 0.04)) {
+            // 停泊中でも波に揺れていれば船体周囲に波紋・白波を立てる
+            const rippleX = wx + Math.sin(elapsed * 1.9 + i) * (sx * 0.45);
+            const rippleZ = wz + Math.cos(elapsed * 1.6 + i) * (sz * 0.45);
+            wakeSamples.push({ x: rippleX, z: rippleZ, t: elapsed });
+            if (wakeSamples.length > MAX_WAKE_POINTS) wakeSamples.shift();
+            body.lastWakeTime = elapsed;
           }
+        } else {
+          body.isTouchingWave = false;
+          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, lerpAlpha);
+          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, lerpAlpha);
+          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, lerpAlpha);
+          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, 0, lerpAlpha);
+
+          obj.position.y = body.smoothY;
+          obj.rotation.order = 'YXZ';
+          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+          obj.rotation.x = body.smoothPitch;
+          obj.rotation.z = body.smoothRoll;
+        }
+      }
+
+      if (buoyancyDisplayEl) {
+        if (buoyantBodies.length > 0) {
+          buoyancyDisplayEl.textContent = activeTouchCount > 0
+            ? `| ⛵ 波接触揺れ稼働中 (${activeTouchCount}体)`
+            : `| 🌍 空間配置中 (波非接触)`;
+        } else {
+          buoyancyDisplayEl.textContent = '';
         }
       }
 
@@ -2160,7 +2306,6 @@
     const marineSnow = new THREE.Points(particleGeo, particleMat);
     marineSnow.name = 'UnderwaterMicroBubbles';
     worldMapGroup.add(marineSnow);
-    const underwaterBubbles = marineSnow;
 
     // ==========================================
     // 12. CPU側 波高サンプリング
@@ -2191,7 +2336,7 @@
         steepness *= 0.88;
       }
 
-      if (params.wakeStrength > 0.001 && wakeSamples.length > 1) {
+      if (params.wakeStrength > 0.001 && wakeSamples.length > 0) {
         const roughnessDamping = THREE.MathUtils.lerp(1.0, 0.36, roughFactor);
         const maxAge = THREE.MathUtils.lerp(20.0, 6.5, roughFactor) * Math.max(params.wakePersistence, 0.15);
         for (let i = 0; i < wakeSamples.length; i++) {
@@ -2276,6 +2421,7 @@
         while (loadedModelsGroup.children.length > 0) {
           loadedModelsGroup.remove(loadedModelsGroup.children[0]);
         }
+        buoyantBodies.length = 0;
         currentExternalModel = null;
         params.modelUrl = '';
         gui.controllersRecursive().forEach(c => c.updateDisplay());
@@ -2327,15 +2473,17 @@
     gui.add(shareActions, 'copyUrl').name('🔗 ワールドマップURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
-    const modelFolder = gui.addFolder('🌍 3D Model World Space');
+    const modelFolder = gui.addFolder('🌍 3D Model & Wave Buoyancy');
     modelFolder.add(params, 'modelUrl').name('3DモデルURL (.glb/.gltf)');
     modelFolder.add(shareActions, 'loadModelNow').name('📥 3D空間に読み込み・配置');
+    modelFolder.add(params, 'autoWaveContact').name('⛵ 波接触で自動的に揺れる').onChange(() => syncStateToURL(true));
+    modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('🌊 船体揺れの強さ').onChange(() => syncStateToURL(false));
+    modelFolder.add(params, 'buoyancyDraft', 0.0, 0.6, 0.02).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false));
     modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
     modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelY', -50, 100, 0.5).name('空間 Y高さ').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
     modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
     modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelFloat').name('🌊 海面の波に浮かべる').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(true); });
     modelFolder.add(shareActions, 'clearModel').name('🗑️ 配置モデルをクリア');
 
     const windFolder = gui.addFolder('Wind & Flag Physics');
@@ -2467,7 +2615,7 @@
       controls.update();
       skyMesh.position.copy(camera.position);
 
-      updateNavigationWakes(elapsed);
+      updateBuoyancyAndWaveContact(elapsed, dt);
       updateFlagMeshes(elapsed);
 
       if (frameCount % params.enginePanoInterval === 0) {
