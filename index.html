@@ -1811,70 +1811,6 @@
       uniforms.uWakePersistence.value = params.wakePersistence;
     }
 
-    function spawnSampleVoyageShipModel() {
-      const existing = worldMapGroup.getObjectByName('3Dモデル_航海船と旗');
-      if (existing) {
-        worldMapGroup.remove(existing);
-        for (let i = trackedWakeObjects.length - 1; i >= 0; i--) {
-          if (trackedWakeObjects[i] === existing) {
-            trackedWakeObjects.splice(i, 1);
-          }
-        }
-        for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
-          if (registeredFlagMeshes[i].mesh.parent === existing) {
-            registeredFlagMeshes.splice(i, 1);
-          }
-        }
-      }
-
-      const shipGroup = new THREE.Group();
-      shipGroup.name = '3Dモデル_航海船と旗';
-      shipGroup.userData.sailsOcean = true;
-      shipGroup.userData.draftOffset = 0.25;
-
-      const hullGeo = new THREE.BoxGeometry(2.2, 1.1, 7.5);
-      const hullMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-      const hullMesh = new THREE.Mesh(hullGeo, hullMat);
-      hullMesh.name = '船体メッシュ';
-      hullMesh.position.set(0, 0.5, 0);
-      shipGroup.add(hullMesh);
-
-      const mastGeo = new THREE.CylinderGeometry(0.09, 0.12, 7.5, 10);
-      const mastMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1 });
-      const mastMesh = new THREE.Mesh(mastGeo, mastMat);
-      mastMesh.name = 'マスト';
-      mastMesh.position.set(0, 4.2, 0.5);
-      shipGroup.add(mastMesh);
-
-      const flagGeo = new THREE.PlaneGeometry(3.4, 2.0, 22, 12);
-      flagGeo.translate(1.7, 0, 0);
-      const flagMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
-      const flagMesh = new THREE.Mesh(flagGeo, flagMat);
-      flagMesh.name = '船尾の旗メッシュ';
-      flagMesh.position.set(0.09, 7.0, 0.5);
-      shipGroup.add(flagMesh);
-
-      shipGroup.userData.voyageStart = performance.now() * 0.001;
-      shipGroup.userData.onTick = (t) => {
-        const effWind = clampWindSpeed(params.windSpeed);
-        const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
-        const angle = (t - shipGroup.userData.voyageStart) * 0.42;
-        const rx = 20.0;
-        const rz = 14.0;
-        const buffetingYaw = Math.sin(t * 2.2) * 0.18 * roughFactor;
-        const nx = Math.sin(angle) * rx + Math.sin(t * 1.9) * 1.4 * roughFactor;
-        const nz = Math.sin(angle * 2.0) * (rz * 0.5) + 4.0;
-        const dx = Math.cos(angle) * rx;
-        const dz = Math.cos(angle * 2.0) * rz;
-        shipGroup.position.x = nx;
-        shipGroup.position.z = nz;
-        shipGroup.rotation.y = Math.atan2(dx, dz) + buffetingYaw;
-      };
-
-      window.add3DModelToScene(shipGroup);
-      wakeSamples.length = 0;
-    }
-
     function updateFlagMeshes(elapsed) {
       if (registeredFlagMeshes.length === 0) return;
 
@@ -1936,39 +1872,6 @@
         posAttr.needsUpdate = true;
         mesh.geometry.computeVertexNormals();
       }
-    }
-
-    function spawnSampleFlagModel() {
-      const existing = worldMapGroup.getObjectByName('3Dモデル_港の旗');
-      if (existing) {
-        worldMapGroup.remove(existing);
-        for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
-          if (registeredFlagMeshes[i].mesh.parent === existing) {
-            registeredFlagMeshes.splice(i, 1);
-          }
-        }
-      }
-
-      const modelGroup = new THREE.Group();
-      modelGroup.name = '3Dモデル_港の旗';
-      modelGroup.position.set(0, 6.0, 12.0);
-
-      const poleGeo = new THREE.CylinderGeometry(0.14, 0.18, 12.0, 12);
-      const poleMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
-      const poleMesh = new THREE.Mesh(poleGeo, poleMat);
-      poleMesh.name = '旗竿';
-      poleMesh.position.set(0, 0, 0);
-      modelGroup.add(poleMesh);
-
-      const flagGeo = new THREE.PlaneGeometry(5.5, 3.2, 28, 16);
-      flagGeo.translate(2.75, 0, 0);
-      const flagMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide });
-      const flagMesh = new THREE.Mesh(flagGeo, flagMat);
-      flagMesh.name = '旗_布メッシュ';
-      flagMesh.position.set(0.14, 4.0, 0);
-      modelGroup.add(flagMesh);
-
-      window.add3DModelToScene(modelGroup);
     }
 
     // ==========================================
@@ -2150,9 +2053,7 @@
         });
       },
       hideUi: () => setUiVisibility(true),
-      spawnFlagModel: () => spawnSampleFlagModel(),
-      rescanFlags: () => scanSceneForFlagMeshes(),
-      spawnVoyageShip: () => spawnSampleVoyageShipModel()
+      rescanFlags: () => scanSceneForFlagMeshes()
     };
 
     document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
@@ -2202,13 +2103,11 @@
     const windFolder = gui.addFolder('Wind & Flag Physics');
     windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速 (0.2〜 / 0.5からたなびく)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
     windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
-    windFolder.add(shareActions, 'spawnFlagModel').name('🚩 「旗」3Dモデルを配置');
     windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
 
     const wakeFolder = gui.addFolder('Voyage & Wake Trail');
     wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('🌊 航跡の波変形・白波').onChange(v => { uniforms.uWakeStrength.value = v; syncStateToURL(false); });
     wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('⏳ 航跡の残りやすさ').onChange(v => { uniforms.uWakePersistence.value = v; syncStateToURL(false); });
-    wakeFolder.add(shareActions, 'spawnVoyageShip').name('⛵ 航海する船モデルを配置');
 
     const timeFolder = gui.addFolder('Day-Night Cycle & Celestial');
     const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
