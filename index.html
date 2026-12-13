@@ -2026,7 +2026,8 @@
       const effWind = clampWindSpeed(params.windSpeed);
       const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const swayStrength = Math.max(0, params.buoyancySway);
-      const lerpAlpha = 1.0 - Math.exp(-dt * 6.5);
+      // 複数波が重なって通過する際の急激な角速度・上下動を滑らかに抑える補間係数
+      const lerpAlpha = 1.0 - Math.exp(-dt * 4.2);
 
       let activeTouchCount = 0;
 
@@ -2061,7 +2062,7 @@
         const stbdX = wx - cosY * sx;
         const stbdZ = wz + sinY * sx;
 
-        // 自己航跡の凹凸を除外した純粋な波高（getBaseWaveHeight）で接触・浮力・傾きを安定計算
+        // 複数波の重なり・自己航跡の凹凸による瞬間的な跳ねを抑えた平均波高で接触・浮力・傾きを安定計算
         const hCenter = getBaseWaveHeight(wx, wz, elapsed);
         const hBow = getBaseWaveHeight(bowX, bowZ, elapsed);
         const hStern = getBaseWaveHeight(sternX, sternZ, elapsed);
@@ -2069,11 +2070,11 @@
         const hStbd = getBaseWaveHeight(stbdX, stbdZ, elapsed);
 
         const avgWaveY = (hCenter * 2.0 + hBow + hStern + hPort + hStbd) / 6.0;
-        const maxLocalWaveY = Math.max(hCenter, hBow, hStern, hPort, hStbd);
+        const smoothedPeakY = Math.max(avgWaveY, (hCenter + Math.max(hBow, hStern, hPort, hStbd)) * 0.5);
 
         const restingBottomY = body.baseY - body.metrics.bottomOffset;
-        const contactMargin = 0.45 + params.waveHeight * 0.25;
-        const touchesWave = Boolean(obj.userData.sailsOcean) || (restingBottomY <= maxLocalWaveY + contactMargin);
+        const contactMargin = 0.55 + params.waveHeight * 0.25;
+        const touchesWave = Boolean(obj.userData.sailsOcean) || (restingBottomY <= smoothedPeakY + contactMargin);
 
         if (touchesWave) {
           body.isTouchingWave = true;
@@ -2082,15 +2083,17 @@
           const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
           const targetY = avgWaveY + body.metrics.bottomOffset - draftDepth;
 
-          const pitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
-          const rollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
+          const rawPitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
+          const rawRollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
+          const pitchSlope = THREE.MathUtils.clamp(rawPitchSlope * 0.65, -0.28, 0.28);
+          const rollSlope = THREE.MathUtils.clamp(rawRollSlope * 0.72, -0.34, 0.34);
 
           const naturalRoll = Math.sin(elapsed * (1.45 + effWind * 0.35) + i * 1.7) * (0.035 + roughFactor * 0.085);
           const naturalPitch = Math.cos(elapsed * (1.15 + effWind * 0.28) + i * 2.3) * (0.025 + roughFactor * 0.065);
           const yawDrift = Math.sin(elapsed * 0.72 + i * 1.1) * (0.02 + roughFactor * 0.055) * swayStrength;
 
-          const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.85 + naturalPitch) * swayStrength, -0.42, 0.42);
-          const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.95 + naturalRoll) * swayStrength, -0.48, 0.48);
+          const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.8 + naturalPitch) * swayStrength, -0.36, 0.36);
+          const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.85 + naturalRoll) * swayStrength, -0.42, 0.42);
 
           body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, lerpAlpha);
           body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, lerpAlpha);
@@ -2315,7 +2318,10 @@
         const c = Math.sqrt(9.8 / k) * (0.92 + ((i * 0.6180339) % 1) * 0.38) * calmFactor;
         const phaseJitter = Math.sin((-dz * wx + dx * wz) * (k * 0.18) + ang * 3.1) * 1.15;
         const f = k * (dx * wx + dz * wz - c * t) + phaseJitter;
-        y += (steepness / k) * params.waveHeight * calmFactor * distFade * Math.sin(f);
+        // 複数波が重なった際の鋭いピークをわずかに丸めて浮力・接触判定の急変を防ぐ
+        const rawWave = Math.sin(f);
+        const softenedWave = rawWave * (1.0 - 0.12 * rawWave * rawWave);
+        y += (steepness / k) * params.waveHeight * calmFactor * distFade * softenedWave;
         wavelength *= 0.745;
         steepness *= 0.88;
       }
