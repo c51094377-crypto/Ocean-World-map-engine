@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Photorealistic Ocean, Day-Night Cycle, Celestial & Audio Engine</title>
+  <title>3D World Map & Photorealistic Ocean Spatial Engine</title>
+  <meta name="application-name" content="3DWorldMapEngine" />
+  <meta name="description" content="Interactive 3D World Map Spatial Scene supporting direct 3D model loading (GLTF/GLB/OBJ) into world coordinates." />
   <style>
     * {
       margin: 0;
@@ -91,6 +93,24 @@
       opacity: 1;
       transform: translateX(-50%) translateY(0);
     }
+    #drop-zone-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 12, 24, 0.78);
+      border: 3px dashed #38bdf8;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 18px;
+      font-weight: 700;
+      z-index: 300;
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+    }
+    #drop-zone-overlay.active {
+      display: flex;
+    }
     .lil-gui {
       --background-color: rgba(10, 18, 30, 0.78);
       --widget-color: rgba(255, 255, 255, 0.14);
@@ -101,14 +121,15 @@
     }
   </style>
 </head>
-<body>
+<body data-scene-role="world-map" data-spatial-engine="threejs">
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>PHOTOREALISTIC OCEAN, CELESTIAL & AUDIO ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span><br />
-    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム
+    <strong>3D WORLD MAP & OCEAN SPATIAL ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span><br />
+    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム / 3Dモデル(.glb/.gltf)ドロップ配置対応
   </div>
   <button id="show-ui-btn">UIを表示</button>
   <div id="toast">シーンURLをクリップボードにコピーしました！</div>
+  <div id="drop-zone-overlay">🌍 3Dモデル（.glb / .gltf）をドロップしてワールド空間に配置</div>
 
   <script type="importmap">
     {
@@ -123,6 +144,8 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
     import GUI from 'lil-gui';
 
     const MIN_WIND_SPEED = 0.2;
@@ -142,7 +165,7 @@
     }
 
     // ==========================================
-    // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン
+    // 1. URLハッシュ＆クエリ両対応の完全URLワールドマップエンジン
     // ==========================================
     const scenePresets = {
       '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
@@ -176,6 +199,13 @@
       autoFly: false,
       uiHidden: false,
       worldMapMode: true,
+      modelUrl: '',
+      modelScale: 1.0,
+      modelX: 0.0,
+      modelY: 0.0,
+      modelZ: 0.0,
+      modelRotY: 0.0,
+      modelFloat: false,
       soundVolume: 0.70,
       timeOfDay: 16.2,
       dayNightCycle: false,
@@ -233,7 +263,18 @@
       if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
       if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
       if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
-      if (p.has('mode')) params.worldMapMode = p.get('mode') !== 'bg' && p.get('mode') !== 'background';
+      // 常にデフォルトはワールドマップ空間モード（明示的な bg 指定時のみ背景扱い可）
+      params.worldMapMode = p.get('mode') !== 'bg' && p.get('mode') !== 'background';
+
+      // 3Dモデル自動読み込みパラメータ（model / gltf / glb / sceneUrl のいずれにも対応）
+      const incomingModel = p.get('model') || p.get('gltf') || p.get('glb') || p.get('sceneUrl') || '';
+      if (incomingModel) params.modelUrl = incomingModel;
+      params.modelScale = num('mscale', params.modelScale);
+      params.modelX = num('mx', params.modelX);
+      params.modelY = num('my', params.modelY);
+      params.modelZ = num('mz', params.modelZ);
+      params.modelRotY = num('mrot', params.modelRotY);
+      if (p.has('mfloat')) params.modelFloat = p.get('mfloat') === '1' || p.get('mfloat') === 'true';
 
       params.soundVolume = num('vol', params.soundVolume);
       params.timeOfDay = num('time', params.timeOfDay);
@@ -279,7 +320,16 @@
 
     function buildStateHashString() {
       const p = new URLSearchParams();
-      p.set('mode', params.worldMapMode ? 'world' : 'bg');
+      p.set('mode', 'world');
+      if (params.modelUrl) {
+        p.set('model', params.modelUrl);
+        if (params.modelScale !== 1.0) p.set('mscale', params.modelScale.toFixed(2));
+        if (params.modelX !== 0.0) p.set('mx', params.modelX.toFixed(2));
+        if (params.modelY !== 0.0) p.set('my', params.modelY.toFixed(2));
+        if (params.modelZ !== 0.0) p.set('mz', params.modelZ.toFixed(2));
+        if (params.modelRotY !== 0.0) p.set('mrot', Math.round(params.modelRotY));
+        if (params.modelFloat) p.set('mfloat', '1');
+      }
       if (params.preset !== 'Custom') {
         const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
         p.set('preset', revAlias ? revAlias[0] : params.preset);
@@ -485,15 +535,28 @@
     });
 
     // ==========================================
-    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ構造化＆PBRライティング）
+    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ空間中心設計）
     // ==========================================
     const scene = new THREE.Scene();
-    scene.name = 'OceanWorldMapScene';
+    scene.name = '3DWorldMapScene';
+    scene.userData = {
+      isWorldMap: true,
+      role: 'world-map',
+      description: '3D Spatial World Map Environment with interactive terrain, ocean, and external 3D model host'
+    };
 
+    // ワールドマップルート（すべての地形・海面・読み込まれた3Dモデル景色がこの3D空間に配置される）
     const worldMapGroup = new THREE.Group();
     worldMapGroup.name = 'WorldMap';
     worldMapGroup.userData.isWorldMap = true;
+    worldMapGroup.userData.role = 'world-space-root';
     scene.add(worldMapGroup);
+
+    // 外部3Dモデル（景色・島・建築物・オブジェクト）を格納する専用空間ノード
+    const loadedModelsGroup = new THREE.Group();
+    loadedModelsGroup.name = 'WorldSpaceModels';
+    loadedModelsGroup.userData.isWorldSpaceModels = true;
+    worldMapGroup.add(loadedModelsGroup);
 
     const hemiLight = new THREE.HemisphereLight(0x8ecae6, 0x0a2e44, 1.35);
     scene.add(hemiLight);
@@ -527,7 +590,7 @@
     controls.maxPolarAngle = Math.PI * 0.98;
     controls.minPolarAngle = 0.02;
     controls.minDistance = 1.0;
-    controls.maxDistance = 350.0;
+    controls.maxDistance = 600.0;
 
     function applyEngineSettingsFromParams() {
       camera.fov = THREE.MathUtils.clamp(params.engineFov, 20, 120);
@@ -1006,7 +1069,6 @@
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
-      // フォトリアル水中ボリューム・放射状ゴッドレイ・深度グラデーション
       vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, vec3 moonDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
         float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * 0.28 * (1.0 - sunVis);
@@ -1050,7 +1112,7 @@
     `;
 
     // ==========================================
-    // 7. 2Dパノラマスカイバッファ（環境反射＆シーン背景用）
+    // 7. 2Dパノラマスカイバッファ（環境反射＆IBl専用）
     // ==========================================
     const skyPanoRT = new THREE.WebGLRenderTarget(512, 256, {
       format: THREE.RGBAFormat,
@@ -1123,7 +1185,7 @@
     scene.environment = skyPanoRT.texture;
 
     // ==========================================
-    // 8. カメラ追従スカイドーム（WorldMapと分離・クリッピング防止）
+    // 8. カメラ追従スカイドーム（WorldMapと分離）
     // ==========================================
     const skyGeo = new THREE.SphereGeometry(2800, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
@@ -1667,9 +1729,12 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル内「旗」メッシュ自動検知＆航海航跡システム
+    // 10. 3Dモデル空間ローダー＆ワールド空間統合エンジン（GLTF/GLB/OBJ/D&D/URL対応）
     // ==========================================
     const registeredFlagMeshes = [];
+    const gltfLoader = new GLTFLoader();
+    const objLoader = new OBJLoader();
+    let currentExternalModel = null;
 
     function isFlagObjectName(obj) {
       let cur = obj;
@@ -1733,26 +1798,174 @@
       });
     }
 
-    window.add3DModelToScene = function(modelRoot) {
+    function applyTransformToLoadedModel(modelRoot) {
       if (!modelRoot) return;
-      worldMapGroup.add(modelRoot);
+      modelRoot.scale.setScalar(params.modelScale);
+      modelRoot.position.set(params.modelX, params.modelY, params.modelZ);
+      modelRoot.rotation.y = THREE.MathUtils.degToRad(params.modelRotY);
+      modelRoot.userData.sailsOcean = params.modelFloat;
+      if (params.modelFloat && !trackedWakeObjects.includes(modelRoot)) {
+        trackedWakeObjects.push(modelRoot);
+      } else if (!params.modelFloat) {
+        const idx = trackedWakeObjects.indexOf(modelRoot);
+        if (idx !== -1) trackedWakeObjects.splice(idx, 1);
+      }
+    }
+
+    window.add3DModelToScene = function(modelRoot, options = {}) {
+      if (!modelRoot) return null;
+      modelRoot.userData.isWorldSpaceModel = true;
+      if (options.replacePrevious && currentExternalModel) {
+        loadedModelsGroup.remove(currentExternalModel);
+      }
+      loadedModelsGroup.add(modelRoot);
+      currentExternalModel = modelRoot;
+
+      if (options.autoFitToWorld) {
+        const box = new THREE.Box3().setFromObject(modelRoot);
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+          // 巨大な地形・景色モデルも小規模オブジェクトもワールド空間に自然に収める
+          const maxDim = Math.max(size.x, size.y, size.z);
+          if (maxDim > 0 && (maxDim < 2.0 || maxDim > 260.0)) {
+            const targetSize = maxDim > 260.0 ? 140.0 : 14.0;
+            params.modelScale = Number((targetSize / maxDim).toFixed(2));
+          }
+          modelRoot.position.sub(new THREE.Vector3(center.x, box.min.y, center.z));
+        }
+      }
+
+      applyTransformToLoadedModel(modelRoot);
+
       modelRoot.traverse((child) => {
-        if (child.isMesh && isFlagObjectName(child)) {
-          registerFlagMesh(child);
+        if (child.isMesh) {
+          child.frustumCulled = true;
+          if (child.material) {
+            child.material.envMapIntensity = 1.0;
+            child.material.needsUpdate = true;
+          }
+          if (isFlagObjectName(child)) {
+            registerFlagMesh(child);
+          }
         }
       });
       registerWakeObjectsFrom(modelRoot);
+      return modelRoot;
     };
 
+    async function load3DModelFromUrl(url, options = { replacePrevious: true, autoFitToWorld: true }) {
+      if (!url) return null;
+      const cleanUrl = url.trim();
+      const lower = cleanUrl.split('?')[0].split('#')[0].toLowerCase();
+
+      return new Promise((resolve, reject) => {
+        const onLoaded = (rootObj) => {
+          const placed = window.add3DModelToScene(rootObj, options);
+          showToastMessage('🌍 3Dモデル景色をワールド空間に配置しました');
+          syncStateToURL(true);
+          window.parent?.postMessage({ type: 'WORLD_MAP_MODEL_LOADED', url: cleanUrl }, '*');
+          resolve(placed);
+        };
+
+        const onError = (err) => {
+          console.error('3D Model load error:', err);
+          showToastMessage('⚠️ 3Dモデルの読み込みに失敗しました');
+          reject(err);
+        };
+
+        if (lower.endsWith('.obj')) {
+          objLoader.load(cleanUrl, onLoaded, undefined, onError);
+        } else {
+          // .glb / .gltf / blob URL / 拡張子なしCDN URL は GLTFLoader で空間ロード
+          gltfLoader.load(cleanUrl, (gltf) => onLoaded(gltf.scene || gltf.scenes[0]), undefined, onError);
+        }
+      });
+    }
+
+    // 起動時にURLへ ?model=... が指定されていれば自動的にワールド空間へロード
+    if (params.modelUrl) {
+      load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
+    }
+
+    // ドラッグ＆ドロップでローカルの .glb / .gltf / .obj をワールド空間に直接配置
+    const dropOverlay = document.getElementById('drop-zone-overlay');
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropOverlay.classList.add('active');
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget === null) dropOverlay.classList.remove('active');
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropOverlay.classList.remove('active');
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      const blobUrl = URL.createObjectURL(file);
+      const nameLower = file.name.toLowerCase();
+      if (nameLower.endsWith('.obj')) {
+        objLoader.load(blobUrl, (obj) => {
+          window.add3DModelToScene(obj, { replacePrevious: true, autoFitToWorld: true });
+          showToastMessage(`🌍 「${file.name}」をワールド空間に配置しました`);
+        });
+      } else {
+        gltfLoader.load(blobUrl, (gltf) => {
+          window.add3DModelToScene(gltf.scene || gltf.scenes[0], { replacePrevious: true, autoFitToWorld: true });
+          showToastMessage(`🌍 「${file.name}」をワールド空間に配置しました`);
+        });
+      }
+    });
+
+    // 親ウィンドウ・他AIとの postMessage 双方向プロトコル（背景ではなく3D空間として連携）
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'LOAD_3D_MODEL' && data.url) {
+        params.modelUrl = data.url;
+        if (typeof data.scale === 'number') params.modelScale = data.scale;
+        if (typeof data.x === 'number') params.modelX = data.x;
+        if (typeof data.y === 'number') params.modelY = data.y;
+        if (typeof data.z === 'number') params.modelZ = data.z;
+        if (typeof data.float === 'boolean') params.modelFloat = data.float;
+        load3DModelFromUrl(data.url, { replacePrevious: data.replace !== false, autoFitToWorld: data.autoFit !== false });
+      } else if (data.type === 'QUERY_WORLD_MAP_CAPABILITIES') {
+        event.source?.postMessage({
+          type: 'WORLD_MAP_CAPABILITIES',
+          role: 'world-map',
+          isBackgroundOnly: false,
+          supports3DModelLoading: true,
+          supportedFormats: ['glb', 'gltf', 'obj'],
+          api: ['loadModel(url)', 'addModel(object3D)', 'getWaveHeight(x, z)']
+        }, '*');
+      }
+    });
+
+    // 起動時に親フレームへ「3Dワールドマップ空間エンジン」であることを自己申告
+    try {
+      window.parent?.postMessage({
+        type: 'WORLD_MAP_READY',
+        role: 'world-map',
+        isBackgroundOnly: false,
+        supports3DModelLoading: true
+      }, '*');
+    } catch (_) {}
+
     window.OceanWorldEngine = {
+      role: 'world-map',
+      isBackgroundOnly: false,
       scene,
       worldMapGroup,
+      loadedModelsGroup,
       camera,
       renderer,
       controls,
       params,
       getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
-      addModel: window.add3DModelToScene
+      addModel: window.add3DModelToScene,
+      loadModel: load3DModelFromUrl
     };
 
     function updateNavigationWakes(elapsed) {
@@ -2033,7 +2246,7 @@
     // ==========================================
     // 14. UI コントロール＆URL双方向同期
     // ==========================================
-    const gui = new GUI({ title: 'Engine Controls' });
+    const gui = new GUI({ title: 'World Map Engine' });
 
     function setUiVisibility(hidden) {
       params.uiHidden = hidden;
@@ -2049,11 +2262,25 @@
         syncStateToURL(true);
         const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${buildStateHashString()}`;
         navigator.clipboard?.writeText(fullUrl).then(() => {
-          showToastMessage('シーンURLをクリップボードにコピーしました！');
+          showToastMessage('ワールドマップURLをクリップボードにコピーしました！');
         });
       },
       hideUi: () => setUiVisibility(true),
-      rescanFlags: () => scanSceneForFlagMeshes()
+      rescanFlags: () => scanSceneForFlagMeshes(),
+      loadModelNow: () => {
+        if (params.modelUrl) {
+          load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: true });
+        }
+      },
+      clearModel: () => {
+        while (loadedModelsGroup.children.length > 0) {
+          loadedModelsGroup.remove(loadedModelsGroup.children[0]);
+        }
+        currentExternalModel = null;
+        params.modelUrl = '';
+        gui.controllersRecursive().forEach(c => c.updateDisplay());
+        syncStateToURL(true);
+      }
     };
 
     document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
@@ -2097,11 +2324,22 @@
 
     gui.add(params, 'autoFly').name('🚁 自動ドローン飛行').onChange(() => syncStateToURL(true));
     gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false));
-    gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
+    gui.add(shareActions, 'copyUrl').name('🔗 ワールドマップURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
+    const modelFolder = gui.addFolder('🌍 3D Model World Space');
+    modelFolder.add(params, 'modelUrl').name('3DモデルURL (.glb/.gltf)');
+    modelFolder.add(shareActions, 'loadModelNow').name('📥 3D空間に読み込み・配置');
+    modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelY', -50, 100, 0.5).name('空間 Y高さ').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'modelFloat').name('🌊 海面の波に浮かべる').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(true); });
+    modelFolder.add(shareActions, 'clearModel').name('🗑️ 配置モデルをクリア');
+
     const windFolder = gui.addFolder('Wind & Flag Physics');
-    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速 (0.2〜 / 0.5からたなびく)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
+    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
     windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
     windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
 
@@ -2160,11 +2398,17 @@
     engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
 
     window.addEventListener('hashchange', () => {
+      const prevModelUrl = params.modelUrl;
       isApplyingFromURL = true;
       parseStateFromURL();
       syncAllUniformsFromParams();
       applyEngineSettingsFromParams();
       applyCameraFromParams();
+      if (params.modelUrl && params.modelUrl !== prevModelUrl) {
+        load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
+      } else {
+        applyTransformToLoadedModel(currentExternalModel);
+      }
       if (params.quality !== 'Auto') setRenderTier(params.quality);
       setUiVisibility(params.uiHidden);
       gui.controllersRecursive().forEach(c => c.updateDisplay());
