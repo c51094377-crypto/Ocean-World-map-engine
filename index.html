@@ -1829,6 +1829,7 @@
         baseY: modelRoot.position.y,
         baseYaw: modelRoot.rotation.y,
         isTouchingWave: false,
+        contactBlend: 0,
         smoothY: modelRoot.position.y,
         smoothPitch: 0,
         smoothRoll: 0,
@@ -1853,6 +1854,8 @@
         body.smoothY = params.modelY;
         body.smoothPitch = 0;
         body.smoothRoll = 0;
+        body.smoothYawOffset = 0;
+        body.contactBlend = 0;
       }
     }
 
@@ -2023,11 +2026,13 @@
         }
       }
 
+      const safeDt = THREE.MathUtils.clamp(dt, 0.0005, 0.05);
       const effWind = clampWindSpeed(params.windSpeed);
       const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const swayStrength = Math.max(0, params.buoyancySway);
-      // 複数波が重なって通過する際の急激な角速度・上下動を滑らかに抑える補間係数
-      const lerpAlpha = 1.0 - Math.exp(-dt * 4.2);
+      // 波の持ち上げ・沈み込み境界でモデルと波が重なる際の急変を抑える滑らかな補間係数
+      const lerpAlpha = 1.0 - Math.exp(-safeDt * 3.8);
+      const blendAlpha = 1.0 - Math.exp(-safeDt * 5.0);
 
       let activeTouchCount = 0;
 
@@ -2036,21 +2041,35 @@
         const obj = body.obj;
         if (!obj || !obj.parent) continue;
 
+        if (!Number.isFinite(body.smoothY)) body.smoothY = body.baseY;
+        if (!Number.isFinite(body.smoothPitch)) body.smoothPitch = 0;
+        if (!Number.isFinite(body.smoothRoll)) body.smoothRoll = 0;
+        if (!Number.isFinite(body.smoothYawOffset)) body.smoothYawOffset = 0;
+        if (!Number.isFinite(body.contactBlend)) body.contactBlend = 0;
+
         if (!params.autoWaveContact && !obj.userData.sailsOcean) {
           body.isTouchingWave = false;
-          obj.position.y = body.baseY;
-          obj.rotation.set(0, body.baseYaw, 0);
+          body.contactBlend = THREE.MathUtils.lerp(body.contactBlend, 0, blendAlpha);
+          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, lerpAlpha);
+          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, lerpAlpha);
+          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, lerpAlpha);
+          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, 0, lerpAlpha);
+          obj.position.y = body.smoothY;
+          obj.rotation.order = 'YXZ';
+          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+          obj.rotation.x = body.smoothPitch;
+          obj.rotation.z = body.smoothRoll;
           continue;
         }
 
-        const wx = obj.position.x;
-        const wz = obj.position.z;
+        const wx = Number.isFinite(obj.position.x) ? obj.position.x : 0;
+        const wz = Number.isFinite(obj.position.z) ? obj.position.z : 0;
         const yaw = body.baseYaw;
         const cosY = Math.cos(yaw);
         const sinY = Math.sin(yaw);
 
-        const sx = body.metrics.halfSpanX;
-        const sz = body.metrics.halfSpanZ;
+        const sx = Math.max(body.metrics.halfSpanX, 0.8);
+        const sz = Math.max(body.metrics.halfSpanZ, 1.2);
 
         const bowX = wx + sinY * sz;
         const bowZ = wz + cosY * sz;
@@ -2073,59 +2092,50 @@
         const smoothedPeakY = Math.max(avgWaveY, (hCenter + Math.max(hBow, hStern, hPort, hStbd)) * 0.5);
 
         const restingBottomY = body.baseY - body.metrics.bottomOffset;
-        const contactMargin = 0.55 + params.waveHeight * 0.25;
+        const contactMargin = 0.65 + params.waveHeight * 0.3;
         const touchesWave = Boolean(obj.userData.sailsOcean) || (restingBottomY <= smoothedPeakY + contactMargin);
 
-        if (touchesWave) {
-          body.isTouchingWave = true;
+        const targetContactBlend = touchesWave ? 1.0 : 0.0;
+        body.contactBlend = THREE.MathUtils.lerp(body.contactBlend, targetContactBlend, blendAlpha);
+        body.isTouchingWave = body.contactBlend > 0.25;
+        if (body.isTouchingWave) {
           activeTouchCount++;
+        }
 
-          const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
-          const targetY = avgWaveY + body.metrics.bottomOffset - draftDepth;
+        const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
+        const buoyTargetY = avgWaveY + body.metrics.bottomOffset - draftDepth;
+        const targetY = THREE.MathUtils.lerp(body.baseY, buoyTargetY, body.contactBlend);
 
-          const rawPitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
-          const rawRollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
-          const pitchSlope = THREE.MathUtils.clamp(rawPitchSlope * 0.65, -0.28, 0.28);
-          const rollSlope = THREE.MathUtils.clamp(rawRollSlope * 0.72, -0.34, 0.34);
+        const rawPitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
+        const rawRollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
+        const pitchSlope = THREE.MathUtils.clamp(rawPitchSlope * 0.6, -0.24, 0.24);
+        const rollSlope = THREE.MathUtils.clamp(rawRollSlope * 0.68, -0.3, 0.3);
 
-          const naturalRoll = Math.sin(elapsed * (1.45 + effWind * 0.35) + i * 1.7) * (0.035 + roughFactor * 0.085);
-          const naturalPitch = Math.cos(elapsed * (1.15 + effWind * 0.28) + i * 2.3) * (0.025 + roughFactor * 0.065);
-          const yawDrift = Math.sin(elapsed * 0.72 + i * 1.1) * (0.02 + roughFactor * 0.055) * swayStrength;
+        const naturalRoll = Math.sin(elapsed * (1.45 + effWind * 0.35) + i * 1.7) * (0.03 + roughFactor * 0.075);
+        const naturalPitch = Math.cos(elapsed * (1.15 + effWind * 0.28) + i * 2.3) * (0.02 + roughFactor * 0.055);
+        const yawDrift = Math.sin(elapsed * 0.72 + i * 1.1) * (0.018 + roughFactor * 0.048) * swayStrength * body.contactBlend;
 
-          const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.8 + naturalPitch) * swayStrength, -0.36, 0.36);
-          const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.85 + naturalRoll) * swayStrength, -0.42, 0.42);
+        const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.75 + naturalPitch) * swayStrength * body.contactBlend, -0.32, 0.32);
+        const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.8 + naturalRoll) * swayStrength * body.contactBlend, -0.38, 0.38);
 
-          body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, lerpAlpha);
-          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, lerpAlpha);
-          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, lerpAlpha);
-          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, yawDrift, lerpAlpha);
+        body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, lerpAlpha);
+        body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, lerpAlpha);
+        body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, lerpAlpha);
+        body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, yawDrift, lerpAlpha);
 
-          obj.position.y = body.smoothY;
-          obj.rotation.order = 'YXZ';
-          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
-          obj.rotation.x = body.smoothPitch;
-          obj.rotation.z = body.smoothRoll;
+        obj.position.y = body.smoothY;
+        obj.rotation.order = 'YXZ';
+        obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+        obj.rotation.x = body.smoothPitch;
+        obj.rotation.z = body.smoothRoll;
 
-          // 実際に航行移動している場合のみ航跡を記録（停泊中は航跡を生成しない）
-          const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
-          if (movedDist > 0.45 && dt > 0.0001 && (movedDist / dt) > 0.35 && elapsed - body.lastWakeTime >= 0.14) {
-            wakeSamples.push({ x: wx, z: wz, t: elapsed });
-            if (wakeSamples.length > MAX_WAKE_POINTS) wakeSamples.shift();
-            body.lastWakePos.set(wx, wz);
-            body.lastWakeTime = elapsed;
-          }
-        } else {
-          body.isTouchingWave = false;
-          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, lerpAlpha);
-          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, lerpAlpha);
-          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, lerpAlpha);
-          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, 0, lerpAlpha);
-
-          obj.position.y = body.smoothY;
-          obj.rotation.order = 'YXZ';
-          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
-          obj.rotation.x = body.smoothPitch;
-          obj.rotation.z = body.smoothRoll;
+        // 実際に航行移動している場合のみ航跡を記録（停泊中は航跡を生成しない）
+        const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
+        if (body.contactBlend > 0.35 && movedDist > 0.45 && (movedDist / safeDt) > 0.35 && elapsed - body.lastWakeTime >= 0.14) {
+          wakeSamples.push({ x: wx, z: wz, t: elapsed });
+          if (wakeSamples.length > MAX_WAKE_POINTS) wakeSamples.shift();
+          body.lastWakePos.set(wx, wz);
+          body.lastWakeTime = elapsed;
         }
       }
 
