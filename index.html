@@ -1760,17 +1760,15 @@
       const basePositions = new Float32Array(posAttr.array.length);
       basePositions.set(posAttr.array);
 
-      const spanX = bbox.max.x - bbox.min.x;
-      const spanZ = bbox.max.z - bbox.min.z;
+      const spanX = Math.max(Math.abs(bbox.max.x), Math.abs(bbox.min.x));
+      const spanZ = Math.max(Math.abs(bbox.max.z), Math.abs(bbox.min.z));
       const useXAxis = spanX >= spanZ;
-      const minCoord = useXAxis ? bbox.min.x : bbox.min.z;
       const span = Math.max(useXAxis ? spanX : spanZ, 0.0001);
 
       registeredFlagMeshes.push({
         mesh,
         basePositions,
         useXAxis,
-        minCoord,
         span
       });
     }
@@ -2115,7 +2113,7 @@
 
       for (let i = 0; i < registeredFlagMeshes.length; i++) {
         const entry = registeredFlagMeshes[i];
-        const { mesh, basePositions, useXAxis, minCoord, span } = entry;
+        const { mesh, basePositions, useXAxis, span } = entry;
         const posAttr = mesh.geometry.attributes.position;
         const arr = posAttr.array;
 
@@ -2129,7 +2127,7 @@
           const bz = basePositions[idx + 2];
 
           const coord = useXAxis ? bx : bz;
-          const t = THREE.MathUtils.clamp((coord - minCoord) / span, 0.0, 1.0);
+          const t = THREE.MathUtils.clamp(Math.abs(coord) / span, 0.0, 1.0);
           const hangCurve = Math.pow(t, 1.15);
           const bendWeight = t * t;
 
@@ -2144,18 +2142,15 @@
           const windPush = bendWeight * (span * 0.28) * Math.min(wind, 1.5) * flutterRatio;
           const windLift = bendWeight * (span * 0.14) * Math.min(wind, 1.2) * flutterRatio;
 
-          const foldOffset = (useXAxis ? bx : bz) - minCoord;
-          const alongFactor = foldOffset / span;
-
           const dxWind = localWind.x * (windPush + ripple * 0.35) - localWind.z * crossRipple;
           const dzWind = localWind.z * (windPush + ripple * 0.35) + localWind.x * crossRipple;
 
           if (useXAxis) {
-            arr[idx] = bx - alongFactor * (span * 0.92) * droopFactor + dxWind + hangSway * 0.35;
+            arr[idx] = bx * (1.0 - 0.92 * droopFactor) + dxWind + hangSway * 0.35;
             arr[idx + 2] = bz + dzWind + hangSway;
           } else {
             arr[idx] = bx + dxWind + hangSway;
-            arr[idx + 2] = bz - alongFactor * (span * 0.92) * droopFactor + dzWind + hangSway * 0.35;
+            arr[idx + 2] = bz * (1.0 - 0.92 * droopFactor) + dzWind + hangSway * 0.35;
           }
           arr[idx + 1] = by - hangDepth + windLift + ripple * 0.65;
         }
