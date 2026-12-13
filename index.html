@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>3D World Map & Photorealistic Ocean Spatial Engine</title>
   <meta name="application-name" content="3DWorldMapEngine" />
-  <meta name="description" content="Interactive 3D World Map Spatial Scene with automatic wave contact detection and ship buoyancy/pitch/roll simulation." />
+  <meta name="description" content="Interactive 3D World Map Spatial Scene with wave buoyancy and pitch/roll simulation." />
   <style>
     * {
       margin: 0;
@@ -546,7 +546,7 @@
     scene.userData = {
       isWorldMap: true,
       role: 'world-map',
-      description: '3D Spatial World Map Environment with automatic wave contact buoyancy & pitch/roll simulation'
+      description: '3D Spatial World Map Environment with wave buoyancy & pitch/roll simulation'
     };
 
     const worldMapGroup = new THREE.Group();
@@ -1732,7 +1732,7 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル空間ローダー＆自動波接触・船体揺れ物理シミュレーター
+    // 10. 3Dモデル空間ローダー＆波浮力シミュレーター（航跡除外・純粋波判定のみ）
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
@@ -1783,7 +1783,6 @@
       });
     }
 
-    // 波接触・船体浮力シミュレーション管理リスト
     const buoyantBodies = [];
     const wakeSamples = [];
 
@@ -1791,13 +1790,10 @@
       modelRoot.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(modelRoot);
       const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
       if (!box.isEmpty()) {
         box.getSize(size);
-        box.getCenter(center);
       } else {
         size.set(4, 2, 6);
-        center.copy(modelRoot.position);
       }
       const bottomOffset = modelRoot.position.y - box.min.y;
       const halfSpanX = Math.max(size.x * 0.42, 0.8);
@@ -1828,12 +1824,9 @@
         metrics,
         baseY: modelRoot.position.y,
         baseYaw: modelRoot.rotation.y,
-        isTouchingWave: false,
-        contactBlend: 0,
         smoothY: modelRoot.position.y,
         smoothPitch: 0,
         smoothRoll: 0,
-        smoothYawOffset: 0,
         lastWakePos: new THREE.Vector2(modelRoot.position.x, modelRoot.position.z),
         lastWakeTime: -999
       };
@@ -1854,8 +1847,6 @@
         body.smoothY = params.modelY;
         body.smoothPitch = 0;
         body.smoothRoll = 0;
-        body.smoothYawOffset = 0;
-        body.contactBlend = 0;
         body.lastWakePos.set(params.modelX, params.modelZ);
       }
     }
@@ -1915,7 +1906,7 @@
       return new Promise((resolve, reject) => {
         const onLoaded = (rootObj) => {
           const placed = window.add3DModelToScene(rootObj, options);
-          showToastMessage('🌍 3Dモデルをワールド空間に配置（波接触自動検知ON）');
+          showToastMessage('🌍 3Dモデルをワールド空間に配置');
           syncStateToURL(true);
           window.parent?.postMessage({ type: 'WORLD_MAP_MODEL_LOADED', url: cleanUrl }, '*');
           resolve(placed);
@@ -1957,12 +1948,12 @@
       if (nameLower.endsWith('.obj')) {
         objLoader.load(blobUrl, (obj) => {
           window.add3DModelToScene(obj, { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌍 「${file.name}」を配置（波に触れると自動で揺れます）`);
+          showToastMessage(`🌍 「${file.name}」を配置`);
         });
       } else {
         gltfLoader.load(blobUrl, (gltf) => {
           window.add3DModelToScene(gltf.scene || gltf.scenes[0], { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌍 「${file.name}」を配置（波に触れると自動で揺れます）`);
+          showToastMessage(`🌍 「${file.name}」を配置`);
         });
       }
     });
@@ -2017,7 +2008,7 @@
     };
 
     // ==========================================
-    // 波接触自動検知＆船体ピッチ・ロール・ヒーブ物理シミュレーション
+    // シンプル波浮力シミュレーション（余計な接触判定・押し戻し・擬似揺れなし、純粋な波のみ）
     // ==========================================
     function updateBuoyancyAndWaveContact(elapsed, dt) {
       for (let i = 0; i < loadedModelsGroup.children.length; i++) {
@@ -2027,37 +2018,24 @@
         }
       }
 
-      const safeDt = THREE.MathUtils.clamp(dt, 0.0005, 0.05);
+      const safeDt = THREE.MathUtils.clamp(dt, 0.001, 0.05);
       const effWind = clampWindSpeed(params.windSpeed);
       const roughFactor = THREE.MathUtils.clamp((params.waveHeight * 0.65 + effWind * 0.35 - 0.85) / 1.15, 0.0, 1.0);
       const swayStrength = Math.max(0, params.buoyancySway);
-      // 押し返しによる上下カクつきを防ぎ、波の上下と喫水に合わせて自然になめらかに追従させる
-      const lerpAlpha = 1.0 - Math.exp(-safeDt * 3.0);
-      const blendAlpha = 1.0 - Math.exp(-safeDt * 3.5);
-
-      let activeTouchCount = 0;
+      const smoothAlpha = 1.0 - Math.exp(-safeDt * 4.5);
 
       for (let i = 0; i < buoyantBodies.length; i++) {
         const body = buoyantBodies[i];
         const obj = body.obj;
         if (!obj || !obj.parent) continue;
 
-        if (!Number.isFinite(body.smoothY)) body.smoothY = body.baseY;
-        if (!Number.isFinite(body.smoothPitch)) body.smoothPitch = 0;
-        if (!Number.isFinite(body.smoothRoll)) body.smoothRoll = 0;
-        if (!Number.isFinite(body.smoothYawOffset)) body.smoothYawOffset = 0;
-        if (!Number.isFinite(body.contactBlend)) body.contactBlend = 0;
-
         if (!params.autoWaveContact && !obj.userData.sailsOcean) {
-          body.isTouchingWave = false;
-          body.contactBlend = THREE.MathUtils.lerp(body.contactBlend, 0, blendAlpha);
-          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, lerpAlpha);
-          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, lerpAlpha);
-          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, lerpAlpha);
-          body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, 0, lerpAlpha);
+          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, smoothAlpha);
+          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, smoothAlpha);
+          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, smoothAlpha);
           obj.position.y = body.smoothY;
           obj.rotation.order = 'YXZ';
-          obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+          obj.rotation.y = body.baseYaw;
           obj.rotation.x = body.smoothPitch;
           obj.rotation.z = body.smoothRoll;
           body.lastWakePos.set(obj.position.x, obj.position.z);
@@ -2073,97 +2051,44 @@
         const sx = Math.max(body.metrics.halfSpanX, 0.8);
         const sz = Math.max(body.metrics.halfSpanZ, 1.2);
 
-        const bowX = wx + sinY * sz;
-        const bowZ = wz + cosY * sz;
-        const sternX = wx - sinY * sz;
-        const sternZ = wz - cosY * sz;
-
-        const portX = wx + cosY * sx;
-        const portZ = wz - sinY * sx;
-        const stbdX = wx - cosY * sx;
-        const stbdZ = wz + sinY * sx;
-
-        // 自己航跡の波高干渉を除いた外洋波高で船体浮力と姿勢を安定計算
+        // 純粋な外洋波（航跡を除く）のみを5点サンプリングして高さと傾きを計算
         const hCenter = getBaseWaveHeight(wx, wz, elapsed);
-        const hBow = getBaseWaveHeight(bowX, bowZ, elapsed);
-        const hStern = getBaseWaveHeight(sternX, sternZ, elapsed);
-        const hPort = getBaseWaveHeight(portX, portZ, elapsed);
-        const hStbd = getBaseWaveHeight(stbdX, stbdZ, elapsed);
+        const hBow = getBaseWaveHeight(wx + sinY * sz, wz + cosY * sz, elapsed);
+        const hStern = getBaseWaveHeight(wx - sinY * sz, wz - cosY * sz, elapsed);
+        const hPort = getBaseWaveHeight(wx + cosY * sx, wz - sinY * sx, elapsed);
+        const hStbd = getBaseWaveHeight(wx - cosY * sx, wz + sinY * sx, elapsed);
 
         const avgWaveY = (hCenter * 2.0 + hBow + hStern + hPort + hStbd) / 6.0;
-
-        const restingBottomY = body.baseY - body.metrics.bottomOffset;
-        const contactMargin = 0.8 + params.waveHeight * 0.35;
-        const touchesWave = Boolean(obj.userData.sailsOcean) || (restingBottomY <= avgWaveY + contactMargin);
-
-        const targetContactBlend = touchesWave ? 1.0 : 0.0;
-        body.contactBlend = THREE.MathUtils.lerp(body.contactBlend, targetContactBlend, blendAlpha);
-        body.isTouchingWave = body.contactBlend > 0.25;
-        if (body.isTouchingWave) {
-          activeTouchCount++;
-        }
-
-        // 押し返しクランプを行わず、喫水（沈み込み深さ）を反映した自然な波面追従高さにする
         const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
-        const buoyTargetY = avgWaveY + body.metrics.bottomOffset - draftDepth;
-        const targetY = THREE.MathUtils.lerp(body.baseY, buoyTargetY, body.contactBlend);
 
-        const rawPitchSlope = Math.atan2(hStern - hBow, Math.max(sz * 2.0, 0.5));
-        const rawRollSlope = Math.atan2(hStbd - hPort, Math.max(sx * 2.0, 0.5));
-        const pitchSlope = THREE.MathUtils.clamp(rawPitchSlope * 0.58, -0.22, 0.22);
-        const rollSlope = THREE.MathUtils.clamp(rawRollSlope * 0.65, -0.28, 0.28);
+        const targetY = body.baseY + avgWaveY + body.metrics.bottomOffset - draftDepth;
+        const targetPitch = Math.atan2(hStern - hBow, sz * 2.0) * 0.55 * swayStrength;
+        const targetRoll = Math.atan2(hStbd - hPort, sx * 2.0) * 0.65 * swayStrength;
 
-        const naturalRoll = Math.sin(elapsed * (1.35 + effWind * 0.3) + i * 1.7) * (0.028 + roughFactor * 0.068);
-        const naturalPitch = Math.cos(elapsed * (1.05 + effWind * 0.25) + i * 2.3) * (0.018 + roughFactor * 0.05);
-        const yawDrift = Math.sin(elapsed * 0.65 + i * 1.1) * (0.015 + roughFactor * 0.042) * swayStrength * body.contactBlend;
-
-        const targetPitch = THREE.MathUtils.clamp((pitchSlope * 0.75 + naturalPitch) * swayStrength * body.contactBlend, -0.3, 0.3);
-        const targetRoll = THREE.MathUtils.clamp((rollSlope * 0.8 + naturalRoll) * swayStrength * body.contactBlend, -0.36, 0.36);
-
-        body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, lerpAlpha);
-        body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, lerpAlpha);
-        body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, lerpAlpha);
-        body.smoothYawOffset = THREE.MathUtils.lerp(body.smoothYawOffset, yawDrift, lerpAlpha);
+        body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, smoothAlpha);
+        body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, smoothAlpha);
+        body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, smoothAlpha);
 
         obj.position.y = body.smoothY;
         obj.rotation.order = 'YXZ';
-        obj.rotation.y = body.baseYaw + body.smoothYawOffset;
+        obj.rotation.y = body.baseYaw;
         obj.rotation.x = body.smoothPitch;
         obj.rotation.z = body.smoothRoll;
 
-        // 実際に明確な前進/移動速度があるときのみ航跡を生成する（停止中・微動・揺れのみでは生成しない）
-        const dxMove = wx - body.lastWakePos.x;
-        const dzMove = wz - body.lastWakePos.y;
-        const movedDist = Math.hypot(dxMove, dzMove);
-        const speed = movedDist / safeDt;
-        const headingX = Math.sin(obj.rotation.y);
-        const headingZ = Math.cos(obj.rotation.y);
-        const forwardDot = movedDist > 0.0001 ? ((dxMove * headingX + dzMove * headingZ) / movedDist) : 0;
-
-        if (
-          body.contactBlend > 0.5 &&
-          movedDist > 1.2 &&
-          speed > 1.25 &&
-          forwardDot > 0.25 &&
-          elapsed - body.lastWakeTime >= 0.2
-        ) {
+        // 実際に水平移動したときのみ航跡を発生
+        const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
+        if (movedDist > 1.2 && (movedDist / safeDt) > 1.2 && elapsed - body.lastWakeTime >= 0.2) {
           wakeSamples.push({ x: wx, z: wz, t: elapsed });
           if (wakeSamples.length > MAX_WAKE_POINTS) wakeSamples.shift();
           body.lastWakePos.set(wx, wz);
           body.lastWakeTime = elapsed;
-        } else if (movedDist > 25.0) {
-          body.lastWakePos.set(wx, wz);
         }
       }
 
       if (buoyancyDisplayEl) {
-        if (buoyantBodies.length > 0) {
-          buoyancyDisplayEl.textContent = activeTouchCount > 0
-            ? `| ⛵ 波接触揺れ稼働中 (${activeTouchCount}体)`
-            : `| 🌍 空間配置中 (波非接触)`;
-        } else {
-          buoyancyDisplayEl.textContent = '';
-        }
+        buoyancyDisplayEl.textContent = buoyantBodies.length > 0 && params.autoWaveContact
+          ? `| ⛵ 波浮力シミュレーション中 (${buoyantBodies.length}体)`
+          : '';
       }
 
       const maxAge = THREE.MathUtils.lerp(20.0, 6.5, roughFactor) * Math.max(params.wakePersistence, 0.15);
@@ -2345,10 +2270,7 @@
         const c = Math.sqrt(9.8 / k) * (0.92 + ((i * 0.6180339) % 1) * 0.38) * calmFactor;
         const phaseJitter = Math.sin((-dz * wx + dx * wz) * (k * 0.18) + ang * 3.1) * 1.15;
         const f = k * (dx * wx + dz * wz - c * t) + phaseJitter;
-        // 複数波が重なった際の鋭いピークをわずかに丸めて浮力・接触判定の急変を防ぐ
-        const rawWave = Math.sin(f);
-        const softenedWave = rawWave * (1.0 - 0.12 * rawWave * rawWave);
-        y += (steepness / k) * params.waveHeight * calmFactor * distFade * softenedWave;
+        y += (steepness / k) * params.waveHeight * calmFactor * distFade * Math.sin(f);
         wavelength *= 0.745;
         steepness *= 0.88;
       }
