@@ -125,7 +125,7 @@
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
     <strong>3D WORLD MAP & OCEAN SPATIAL ENGINE</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span> <span id="buoyancy-display"></span><br />
-    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム / 3Dモデル(.glb/.gltf)ドロップ配置・波接触自動揺れ対応
+    左ドラッグ: 視点回転 / 右ドラッグ(2本指): 移動・潜水 / ホイール(ピンチ): ズーム / 3Dモデル(.glb/.gltf)ドロップ配置・波揺れ対応
   </div>
   <button id="show-ui-btn">UIを表示</button>
   <div id="toast">ワールドマップURLをクリップボードにコピーしました！</div>
@@ -206,8 +206,8 @@
       modelZ: 0.0,
       modelRotY: 0.0,
       autoWaveContact: true,
-      buoyancySway: 1.15,
-      buoyancyDraft: 0.22,
+      buoyancySway: 1.0,
+      buoyancyDraft: 0.0,
       soundVolume: 0.70,
       timeOfDay: 16.2,
       dayNightCycle: false,
@@ -332,8 +332,8 @@
         if (params.modelRotY !== 0.0) p.set('mrot', Math.round(params.modelRotY));
       }
       if (!params.autoWaveContact) p.set('wcontact', '0');
-      if (params.buoyancySway !== 1.15) p.set('sway', params.buoyancySway.toFixed(2));
-      if (params.buoyancyDraft !== 0.22) p.set('draft', params.buoyancyDraft.toFixed(2));
+      if (params.buoyancySway !== 1.0) p.set('sway', params.buoyancySway.toFixed(2));
+      if (params.buoyancyDraft !== 0.0) p.set('draft', params.buoyancyDraft.toFixed(2));
       if (params.preset !== 'Custom') {
         const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
         p.set('preset', revAlias ? revAlias[0] : params.preset);
@@ -546,7 +546,7 @@
     scene.userData = {
       isWorldMap: true,
       role: 'world-map',
-      description: '3D Spatial World Map Environment with wave buoyancy & pitch/roll simulation'
+      description: '3D Spatial World Map Environment with wave buoyancy and pitch/roll simulation'
     };
 
     const worldMapGroup = new THREE.Group();
@@ -1732,7 +1732,7 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル空間ローダー＆波浮力シミュレーター（航跡除外・純粋波判定のみ）
+    // 10. 3Dモデル空間ローダー＆差分加算式・純粋波揺れ（外部移動と競合しない）
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
@@ -1795,16 +1795,9 @@
       } else {
         size.set(4, 2, 6);
       }
-      const bottomOffset = modelRoot.position.y - box.min.y;
-      const halfSpanX = Math.max(size.x * 0.42, 0.8);
-      const halfSpanZ = Math.max(size.z * 0.42, 1.2);
-      const height = Math.max(size.y, 0.5);
-
       return {
-        bottomOffset: Number.isFinite(bottomOffset) ? bottomOffset : 0,
-        halfSpanX,
-        halfSpanZ,
-        height
+        halfSpanX: Math.max(size.x * 0.42, 0.8),
+        halfSpanZ: Math.max(size.z * 0.42, 1.2)
       };
     }
 
@@ -1814,19 +1807,15 @@
       const metrics = computeModelBuoyancyMetrics(modelRoot);
       if (existing) {
         existing.metrics = metrics;
-        existing.baseY = modelRoot.position.y;
-        existing.baseYaw = modelRoot.rotation.y;
         return existing;
       }
 
       const entry = {
         obj: modelRoot,
         metrics,
-        baseY: modelRoot.position.y,
-        baseYaw: modelRoot.rotation.y,
-        smoothY: modelRoot.position.y,
-        smoothPitch: 0,
-        smoothRoll: 0,
+        appliedWaveY: 0,
+        appliedPitch: 0,
+        appliedRoll: 0,
         lastWakePos: new THREE.Vector2(modelRoot.position.x, modelRoot.position.z),
         lastWakeTime: -999
       };
@@ -1836,17 +1825,17 @@
 
     function applyTransformToLoadedModel(modelRoot) {
       if (!modelRoot) return;
+      const body = registerBuoyantBody(modelRoot);
+      if (body) {
+        modelRoot.position.y -= body.appliedWaveY;
+        body.appliedWaveY = 0;
+        body.appliedPitch = 0;
+        body.appliedRoll = 0;
+      }
       modelRoot.scale.setScalar(params.modelScale);
       modelRoot.position.set(params.modelX, params.modelY, params.modelZ);
       modelRoot.rotation.set(0, THREE.MathUtils.degToRad(params.modelRotY), 0);
-
-      const body = registerBuoyantBody(modelRoot);
       if (body) {
-        body.baseY = params.modelY;
-        body.baseYaw = THREE.MathUtils.degToRad(params.modelRotY);
-        body.smoothY = params.modelY;
-        body.smoothPitch = 0;
-        body.smoothRoll = 0;
         body.lastWakePos.set(params.modelX, params.modelZ);
       }
     }
@@ -2008,7 +1997,7 @@
     };
 
     // ==========================================
-    // シンプル波浮力シミュレーション（余計な接触判定・押し戻し・擬似揺れなし、純粋な波のみ）
+    // 差分加算式の純粋波浮力・傾斜（外部ビューワーの移動と一切ケンカせず宙に浮かない）
     // ==========================================
     function updateBuoyancyAndWaveContact(elapsed, dt) {
       for (let i = 0; i < loadedModelsGroup.children.length; i++) {
@@ -2029,29 +2018,32 @@
         const obj = body.obj;
         if (!obj || !obj.parent) continue;
 
+        // 前フレームで自分が足した波の変位をいったん戻し、純粋な基準高さを取り出す
+        const currentBaseY = obj.position.y - body.appliedWaveY;
+        const currentYaw = obj.rotation.y;
+
         if (!params.autoWaveContact && !obj.userData.sailsOcean) {
-          body.smoothY = THREE.MathUtils.lerp(body.smoothY, body.baseY, smoothAlpha);
-          body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, 0, smoothAlpha);
-          body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, 0, smoothAlpha);
-          obj.position.y = body.smoothY;
+          body.appliedWaveY = THREE.MathUtils.lerp(body.appliedWaveY, 0, smoothAlpha);
+          body.appliedPitch = THREE.MathUtils.lerp(body.appliedPitch, 0, smoothAlpha);
+          body.appliedRoll = THREE.MathUtils.lerp(body.appliedRoll, 0, smoothAlpha);
+          obj.position.y = currentBaseY + body.appliedWaveY;
           obj.rotation.order = 'YXZ';
-          obj.rotation.y = body.baseYaw;
-          obj.rotation.x = body.smoothPitch;
-          obj.rotation.z = body.smoothRoll;
+          obj.rotation.y = currentYaw;
+          obj.rotation.x = body.appliedPitch;
+          obj.rotation.z = body.appliedRoll;
           body.lastWakePos.set(obj.position.x, obj.position.z);
           continue;
         }
 
         const wx = Number.isFinite(obj.position.x) ? obj.position.x : 0;
         const wz = Number.isFinite(obj.position.z) ? obj.position.z : 0;
-        const yaw = body.baseYaw;
-        const cosY = Math.cos(yaw);
-        const sinY = Math.sin(yaw);
+        const cosY = Math.cos(currentYaw);
+        const sinY = Math.sin(currentYaw);
 
         const sx = Math.max(body.metrics.halfSpanX, 0.8);
         const sz = Math.max(body.metrics.halfSpanZ, 1.2);
 
-        // 純粋な外洋波（航跡を除く）のみを5点サンプリングして高さと傾きを計算
+        // 純粋な外洋波（航跡を除く）のみを5点サンプリング
         const hCenter = getBaseWaveHeight(wx, wz, elapsed);
         const hBow = getBaseWaveHeight(wx + sinY * sz, wz + cosY * sz, elapsed);
         const hStern = getBaseWaveHeight(wx - sinY * sz, wz - cosY * sz, elapsed);
@@ -2059,21 +2051,19 @@
         const hStbd = getBaseWaveHeight(wx - cosY * sx, wz + sinY * sx, elapsed);
 
         const avgWaveY = (hCenter * 2.0 + hBow + hStern + hPort + hStbd) / 6.0;
-        const draftDepth = Math.min(body.metrics.height * params.buoyancyDraft, 2.2);
-
-        const targetY = body.baseY + avgWaveY + body.metrics.bottomOffset - draftDepth;
+        const targetWaveY = avgWaveY - params.buoyancyDraft;
         const targetPitch = Math.atan2(hStern - hBow, sz * 2.0) * 0.55 * swayStrength;
         const targetRoll = Math.atan2(hStbd - hPort, sx * 2.0) * 0.65 * swayStrength;
 
-        body.smoothY = THREE.MathUtils.lerp(body.smoothY, targetY, smoothAlpha);
-        body.smoothPitch = THREE.MathUtils.lerp(body.smoothPitch, targetPitch, smoothAlpha);
-        body.smoothRoll = THREE.MathUtils.lerp(body.smoothRoll, targetRoll, smoothAlpha);
+        body.appliedWaveY = THREE.MathUtils.lerp(body.appliedWaveY, targetWaveY, smoothAlpha);
+        body.appliedPitch = THREE.MathUtils.lerp(body.appliedPitch, targetPitch, smoothAlpha);
+        body.appliedRoll = THREE.MathUtils.lerp(body.appliedRoll, targetRoll, smoothAlpha);
 
-        obj.position.y = body.smoothY;
+        obj.position.y = currentBaseY + body.appliedWaveY;
         obj.rotation.order = 'YXZ';
-        obj.rotation.y = body.baseYaw;
-        obj.rotation.x = body.smoothPitch;
-        obj.rotation.z = body.smoothRoll;
+        obj.rotation.y = currentYaw;
+        obj.rotation.x = body.appliedPitch;
+        obj.rotation.z = body.appliedRoll;
 
         // 実際に水平移動したときのみ航跡を発生
         const movedDist = Math.hypot(wx - body.lastWakePos.x, wz - body.lastWakePos.y);
@@ -2425,7 +2415,7 @@
     modelFolder.add(shareActions, 'loadModelNow').name('📥 3D空間に読み込み・配置');
     modelFolder.add(params, 'autoWaveContact').name('⛵ 波接触で自動的に揺れる').onChange(() => syncStateToURL(true));
     modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('🌊 船体揺れの強さ').onChange(() => syncStateToURL(false));
-    modelFolder.add(params, 'buoyancyDraft', 0.0, 0.6, 0.02).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false));
+    modelFolder.add(params, 'buoyancyDraft', -2.0, 2.0, 0.05).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false));
     modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
     modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
     modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
