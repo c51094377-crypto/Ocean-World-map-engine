@@ -109,6 +109,7 @@
   </div>
   <button id="show-ui-btn">UIを表示</button>
   <div id="toast">シーンURLをクリップボードにコピーしました！</div>
+  <input type="file" id="glb-file-input" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" style="display:none" />
 
   <script type="importmap">
     {
@@ -123,6 +124,8 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
     import GUI from 'lil-gui';
 
     const MIN_WIND_SPEED = 0.2;
@@ -132,8 +135,17 @@
       return Math.max(MIN_WIND_SPEED, Number.isFinite(val) ? val : MIN_WIND_SPEED);
     }
 
+    function showToastMessage(msg, duration = 2600) {
+      const toast = document.getElementById('toast');
+      if (!toast) return;
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toast._hideTimer);
+      toast._hideTimer = setTimeout(() => toast.classList.remove('show'), duration);
+    }
+
     // ==========================================
-    // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン
+    // 1. URLハッシュ＆クエリ両対応の完全URL描画エンジン（GLB受信項完全対応）
     // ==========================================
     const scenePresets = {
       '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
@@ -167,6 +179,14 @@
       autoFly: false,
       uiHidden: false,
       worldMapMode: true,
+      glbUrl: '',
+      glbScale: 1.0,
+      glbAutoScale: true,
+      glbFloatOnWater: true,
+      glbX: 0,
+      glbY: 0,
+      glbZ: 0,
+      glbRotY: 0,
       soundVolume: 0.70,
       timeOfDay: 16.2,
       dayNightCycle: false,
@@ -226,6 +246,20 @@
       if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
       if (p.has('mode')) params.worldMapMode = p.get('mode') !== 'bg' && p.get('mode') !== 'background';
 
+      // GLB受信項（?glb=... / #glb=... / model=... / url=... / src=...）
+      const incomingGlb = p.get('glb') || p.get('model') || p.get('url') || p.get('src') || '';
+      if (incomingGlb) params.glbUrl = incomingGlb.trim();
+      if (p.has('gscale')) {
+        params.glbScale = num('gscale', params.glbScale);
+        params.glbAutoScale = false;
+      }
+      if (p.has('gauto')) params.glbAutoScale = p.get('gauto') !== '0' && p.get('gauto') !== 'false';
+      if (p.has('gfloat')) params.glbFloatOnWater = p.get('gfloat') !== '0' && p.get('gfloat') !== 'false';
+      params.glbX = num('gx', params.glbX);
+      params.glbY = num('gy', params.glbY);
+      params.glbZ = num('gz', params.glbZ);
+      params.glbRotY = num('grot', params.glbRotY);
+
       params.soundVolume = num('vol', params.soundVolume);
       params.timeOfDay = num('time', params.timeOfDay);
       params.cycleSpeed = num('cspeed2', params.cycleSpeed);
@@ -271,6 +305,16 @@
     function buildStateHashString() {
       const p = new URLSearchParams();
       p.set('mode', params.worldMapMode ? 'world' : 'bg');
+      if (params.glbUrl) {
+        p.set('glb', params.glbUrl);
+        p.set('gscale', params.glbScale.toFixed(2));
+        p.set('gauto', params.glbAutoScale ? '1' : '0');
+        p.set('gfloat', params.glbFloatOnWater ? '1' : '0');
+        p.set('gx', params.glbX.toFixed(2));
+        p.set('gy', params.glbY.toFixed(2));
+        p.set('gz', params.glbZ.toFixed(2));
+        p.set('grot', Math.round(params.glbRotY));
+      }
       if (params.preset !== 'Custom') {
         const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
         p.set('preset', revAlias ? revAlias[0] : params.preset);
@@ -320,7 +364,7 @@
       const write = () => {
         const hashStr = buildStateHashString();
         try {
-          window.history.replaceState(null, '', `${window.location.pathname}#${hashStr}`);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${hashStr}`);
         } catch (e) {
           window.location.hash = hashStr;
         }
@@ -476,7 +520,7 @@
     });
 
     // ==========================================
-    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ構造化）
+    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ構造化＆PBRライティング）
     // ==========================================
     const scene = new THREE.Scene();
     scene.name = 'OceanWorldMapScene';
@@ -486,6 +530,14 @@
     worldMapGroup.name = 'WorldMap';
     worldMapGroup.userData.isWorldMap = true;
     scene.add(worldMapGroup);
+
+    // GLBモデル用のPBRライティング（太陽・天頂・月光に連動）
+    const hemiLight = new THREE.HemisphereLight(0x8ecae6, 0x0a2e44, 1.35);
+    scene.add(hemiLight);
+
+    const sunDirLight = new THREE.DirectionalLight(0xfff5e4, 2.8);
+    sunDirLight.position.set(60, 90, 40);
+    scene.add(sunDirLight);
 
     const camera = new THREE.PerspectiveCamera(
       params.engineFov,
@@ -649,6 +701,19 @@
       uniforms.uSkyRotation.value = (params.timeOfDay / 24.0) * Math.PI * 2.0;
       uniforms.uMoonPhase.value = params.moonPhase;
       uniforms.uStarIntensity.value = params.starIntensity;
+
+      const dayFactor = THREE.MathUtils.smoothstep(sunY, -0.08, 0.25);
+      const moonFactor = THREE.MathUtils.smoothstep(moonY, -0.05, 0.25) * (1.0 - dayFactor);
+      if (dayFactor > 0.02) {
+        sunDirLight.position.copy(uniforms.uSunDir.value).multiplyScalar(150);
+        sunDirLight.intensity = 0.5 + dayFactor * 2.6;
+        sunDirLight.color.setHSL(0.08 + dayFactor * 0.04, 0.65 - dayFactor * 0.45, 0.72 + dayFactor * 0.25);
+      } else {
+        sunDirLight.position.copy(uniforms.uMoonDir.value).multiplyScalar(150);
+        sunDirLight.intensity = 0.25 + moonFactor * 0.75;
+        sunDirLight.color.setHex(0x88b4f8);
+      }
+      hemiLight.intensity = 0.35 + dayFactor * 1.15 + moonFactor * 0.25;
 
       const hh = Math.floor(params.timeOfDay) % 24;
       const mm = Math.floor((params.timeOfDay % 1) * 60);
@@ -978,7 +1043,7 @@
         return mix(skyColor, cloudCol, horizonBlend);
       }
 
-      // IMG_2131のようなリアルな水中ボリューム・放射状ゴッドレイ・深度グラデーション
+      // フォトリアル水中ボリューム・放射状ゴッドレイ・深度グラデーション
       vec3 computeUnderwaterVolume(vec3 rayDir, vec3 sunDir, vec3 moonDir, float depth, float clarity, float time, float godRayPower) {
         float sunVis = smoothstep(-0.1, 0.25, sunDir.y);
         float moonVis = smoothstep(-0.05, 0.25, moonDir.y) * 0.28 * (1.0 - sunVis);
@@ -987,7 +1052,6 @@
         float depthAtten = exp(-max(depth, 0.0) * (0.032 / max(clarity, 0.25)));
         float upFactor = clamp(rayDir.y * 0.5 + 0.5, 0.0, 1.0);
 
-        // 深海（下方）から水面直下（上方）への鮮やかなターコイズ〜コバルトブルーのグラデーション
         vec3 abyssColor = vec3(0.004, 0.028, 0.068);
         vec3 midWaterColor = mix(vec3(0.012, 0.18, 0.34), vec3(0.025, 0.38, 0.54), clarity * 0.75);
         vec3 nearSurfaceColor = mix(vec3(0.04, 0.44, 0.62), vec3(0.14, 0.72, 0.86), clarity * 0.82);
@@ -996,13 +1060,11 @@
         waterCol = mix(waterCol, nearSurfaceColor, smoothstep(0.45, 0.98, upFactor));
         waterCol *= (0.14 + 0.86 * lightLevel) * depthAtten;
 
-        // 太陽光方向からの前方散乱（ミー散乱の明るいシアン光の広がり）
         vec3 primaryDir = normalize(mix(moonDir, sunDir, sunVis) + vec3(0.0, 0.55, 0.0));
         float sunAlign = max(dot(rayDir, primaryDir), 0.0);
         waterCol += vec3(0.18, 0.68, 0.82) * pow(sunAlign, 3.2) * 0.65 * lightLevel * depthAtten;
         waterCol += vec3(0.45, 0.88, 0.95) * pow(sunAlign, 12.0) * 0.42 * lightLevel * depthAtten;
 
-        // 水面から放射状に降り注ぐ繊細なゴッドレイ（光条）
         if (rayDir.y > -0.35 && godRayPower > 0.01 && lightLevel > 0.05) {
           vec3 lightPlaneU = normalize(cross(primaryDir, vec3(0.0, 0.0, 1.0) + vec3(0.1, 0.0, 0.0)));
           vec3 lightPlaneV = cross(primaryDir, lightPlaneU);
@@ -1532,9 +1594,6 @@
           float sunVisibility = smoothstep(-0.1, 0.25, L.y);
           float moonVisibility = smoothstep(-0.05, 0.25, M.y) * (1.0 - sunVisibility);
 
-          // ==========================================
-          // 水中から見上げた水面裏側（IMG_2131のような波のうねり・スネルの窓・煌めき）
-          // ==========================================
           if (!gl_FrontFacing) {
             vec3 downN = normalize(vec3(-N.x * 1.35, -abs(N.y), -N.z * 1.35));
             vec3 refracted = refract(-V, downN, 0.75);
@@ -1546,7 +1605,6 @@
 
             vec3 surfaceView;
             if (length(refracted) < 0.001 || snellWindow <= 0.001) {
-              vec3 internalReflect = reflect(-V, downN);
               vec3 darkTealMirror = mix(uwVolume * 0.85, vec3(0.02, 0.34, 0.48) * max(sunVisibility, 0.15), 0.55);
               surfaceView = darkTealMirror + vec3(0.18, 0.65, 0.78) * rippleHighlights * 0.45 * sunVisibility;
             } else {
@@ -1554,7 +1612,6 @@
               vec3 aquaTransmission = mix(vec3(0.12, 0.58, 0.74), vec3(0.45, 0.88, 0.96), uWaterClarity);
               vec3 transmittedSky = clamp(skyThroughWater, 0.0, 2.2) * aquaTransmission * 1.25;
 
-              // 水面直下の太陽きらめき（コースティクスと波面の屈折輝点）
               float sunGlint = pow(max(dot(normalize(refracted), L), 0.0), 28.0) * 1.8 * sunVisibility;
               float microSparkle = pow(f3, 8.0) * 1.4 * snellWindow * sunVisibility;
               transmittedSky += vec3(0.75, 0.96, 1.0) * (sunGlint + microSparkle + rippleHighlights * 0.55 * sunVisibility);
@@ -1647,14 +1704,14 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル内「旗」メッシュ自動検知＆風揺れ/垂れ下がり物理システム
+    // 10. 3Dモデル内「旗」メッシュ自動検知＆GLB受信ローダー（URL / postMessage / D&D対応）
     // ==========================================
     const registeredFlagMeshes = [];
 
     function isFlagObjectName(obj) {
       let cur = obj;
       while (cur) {
-        if (cur.name && cur.name.includes('旗')) return true;
+        if (cur.name && (cur.name.includes('旗') || cur.name.toLowerCase().includes('flag'))) return true;
         cur = cur.parent;
       }
       return false;
@@ -1725,6 +1782,171 @@
       registerWakeObjectsFrom(modelRoot);
     };
 
+    // GLTFLoader + DRACOLoader 初期化
+    const gltfLoader = new GLTFLoader();
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/');
+    gltfLoader.setDRACOLoader(dracoLoader);
+
+    let activeReceivedGlbRoot = null;
+    let glbMixers = [];
+
+    function clearReceivedGlbModel() {
+      if (!activeReceivedGlbRoot) return;
+      worldMapGroup.remove(activeReceivedGlbRoot);
+      for (let i = trackedWakeObjects.length - 1; i >= 0; i--) {
+        if (trackedWakeObjects[i] === activeReceivedGlbRoot) {
+          trackedWakeObjects.splice(i, 1);
+        }
+      }
+      for (let i = registeredFlagMeshes.length - 1; i >= 0; i--) {
+        let cur = registeredFlagMeshes[i].mesh;
+        let isChild = false;
+        while (cur) {
+          if (cur === activeReceivedGlbRoot) { isChild = true; break; }
+          cur = cur.parent;
+        }
+        if (isChild) registeredFlagMeshes.splice(i, 1);
+      }
+      glbMixers = [];
+      activeReceivedGlbRoot = null;
+    }
+
+    function applyTransformToReceivedGlb() {
+      if (!activeReceivedGlbRoot) return;
+      const baseScale = activeReceivedGlbRoot.userData.baseAutoScale || 1.0;
+      const finalScale = baseScale * Math.max(params.glbScale, 0.01);
+      activeReceivedGlbRoot.scale.setScalar(finalScale);
+      activeReceivedGlbRoot.position.x = params.glbX;
+      activeReceivedGlbRoot.position.z = params.glbZ;
+      activeReceivedGlbRoot.rotation.y = THREE.MathUtils.degToRad(params.glbRotY);
+      activeReceivedGlbRoot.userData.sailsOcean = params.glbFloatOnWater;
+      activeReceivedGlbRoot.userData.draftOffset = params.glbY;
+      if (!params.glbFloatOnWater) {
+        activeReceivedGlbRoot.position.y = params.glbY;
+      }
+    }
+
+    function setupLoadedGltf(gltf, label = 'GLB') {
+      clearReceivedGlbModel();
+
+      const wrapper = new THREE.Group();
+      wrapper.name = 'ReceivedGLBModel';
+      const model = gltf.scene;
+
+      // バウンディングボックスから中心XZと底面Yを揃え、サイズに応じて見やすいスケールへ正規化
+      const box = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      model.position.x -= center.x;
+      model.position.z -= center.z;
+      model.position.y -= box.min.y;
+      wrapper.add(model);
+
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const autoNormScale = params.glbAutoScale ? (14.0 / maxDim) : 1.0;
+      wrapper.userData.baseAutoScale = autoNormScale;
+      wrapper.userData.sailsOcean = params.glbFloatOnWater;
+      wrapper.userData.draftOffset = params.glbY;
+
+      if (gltf.animations && gltf.animations.length > 0) {
+        const mixer = new THREE.AnimationMixer(model);
+        gltf.animations.forEach((clip) => mixer.clipAction(clip).play());
+        glbMixers.push(mixer);
+      }
+
+      activeReceivedGlbRoot = wrapper;
+      applyTransformToReceivedGlb();
+      window.add3DModelToScene(wrapper);
+      wakeSamples.length = 0;
+
+      // 親ウィンドウにも受信完了を通知
+      try {
+        window.parent?.postMessage({ type: 'GLB_LOADED', name: label }, '*');
+      } catch (e) {}
+      showToastMessage(`✅ GLBモデルを受信・配置しました (${label})`);
+    }
+
+    function loadGlbFromUrl(url) {
+      if (!url) return;
+      params.glbUrl = url.trim();
+      showToastMessage('⏳ GLBモデルを受信中...', 4000);
+      gltfLoader.load(
+        params.glbUrl,
+        (gltf) => {
+          setupLoadedGltf(gltf, params.glbUrl.split('/').pop()?.split('?')[0] || 'URL');
+          syncStateToURL(true);
+        },
+        undefined,
+        (err) => {
+          console.error('GLB Load Error:', err);
+          showToastMessage('⚠️ GLBの読み込みに失敗しました（CORSまたはURLを確認してください）', 3600);
+        }
+      );
+    }
+
+    function loadGlbFromArrayBuffer(buffer, filename = 'buffer.glb') {
+      if (!buffer) return;
+      gltfLoader.parse(
+        buffer,
+        '',
+        (gltf) => setupLoadedGltf(gltf, filename),
+        (err) => {
+          console.error('GLB Parse Error:', err);
+          showToastMessage('⚠️ GLBデータの解析に失敗しました', 3600);
+        }
+      );
+    }
+
+    // 外部ビューア・親フレームからの postMessage GLB受信リスナー
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (!data) return;
+      if (typeof data === 'string' && (data.endsWith('.glb') || data.endsWith('.gltf') || data.startsWith('blob:') || data.startsWith('data:'))) {
+        loadGlbFromUrl(data);
+        return;
+      }
+      if (typeof data === 'object') {
+        const candidateUrl = data.glb || data.glbUrl || data.modelUrl || data.url || data.src;
+        if ((data.type === 'LOAD_GLB' || data.type === 'SET_GLB' || data.type === 'GLB_URL' || candidateUrl) && typeof candidateUrl === 'string') {
+          if (typeof data.scale === 'number') { params.glbScale = data.scale; params.glbAutoScale = false; }
+          if (typeof data.x === 'number') params.glbX = data.x;
+          if (typeof data.y === 'number') params.glbY = data.y;
+          if (typeof data.z === 'number') params.glbZ = data.z;
+          if (typeof data.rotY === 'number') params.glbRotY = data.rotY;
+          loadGlbFromUrl(candidateUrl);
+          return;
+        }
+        if (data.buffer instanceof ArrayBuffer) {
+          loadGlbFromArrayBuffer(data.buffer, data.name || 'message.glb');
+        }
+      }
+    });
+
+    // ローカルファイル選択＆ドラッグ＆ドロップでのGLB受信
+    const glbFileInput = document.getElementById('glb-file-input');
+    glbFileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => loadGlbFromArrayBuffer(reader.result, file.name);
+      reader.readAsArrayBuffer(file);
+    });
+
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const file = e.dataTransfer?.files?.[0];
+      if (file && (file.name.toLowerCase().endsWith('.glb') || file.name.toLowerCase().endsWith('.gltf'))) {
+        const reader = new FileReader();
+        reader.onload = () => loadGlbFromArrayBuffer(reader.result, file.name);
+        reader.readAsArrayBuffer(file);
+      }
+    });
+
     // 外部GLBビューア連携用グローバルAPI
     window.OceanWorldEngine = {
       scene,
@@ -1734,7 +1956,9 @@
       controls,
       params,
       getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
-      addModel: window.add3DModelToScene
+      addModel: window.add3DModelToScene,
+      loadGlbFromUrl,
+      loadGlbFromArrayBuffer
     };
 
     function updateNavigationWakes(elapsed) {
@@ -1954,7 +2178,7 @@
     }
 
     // ==========================================
-    // 11. 水中マリンスノー＆気泡パーティクル（IMG_2131のような水面下の煌めく泡）
+    // 11. 水中マリンスノー＆気泡パーティクル
     // ==========================================
     const particleCount = 1600;
     const particleGeo = new THREE.BufferGeometry();
@@ -2126,17 +2350,18 @@
     const shareActions = {
       copyUrl: () => {
         syncStateToURL(true);
-        const fullUrl = `${window.location.origin}${window.location.pathname}#${buildStateHashString()}`;
+        const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${buildStateHashString()}`;
         navigator.clipboard?.writeText(fullUrl).then(() => {
-          const toast = document.getElementById('toast');
-          toast.classList.add('show');
-          setTimeout(() => toast.classList.remove('show'), 2600);
+          showToastMessage('シーンURLをクリップボードにコピーしました！');
         });
       },
       hideUi: () => setUiVisibility(true),
       spawnFlagModel: () => spawnSampleFlagModel(),
       rescanFlags: () => scanSceneForFlagMeshes(),
-      spawnVoyageShip: () => spawnSampleVoyageShipModel()
+      spawnVoyageShip: () => spawnSampleVoyageShipModel(),
+      loadGlbUrlAction: () => loadGlbFromUrl(params.glbUrl),
+      openGlbFilePicker: () => glbFileInput.click(),
+      removeGlbAction: () => { clearReceivedGlbModel(); params.glbUrl = ''; syncStateToURL(true); }
     };
 
     document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
@@ -2182,6 +2407,18 @@
     gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false));
     gui.add(shareActions, 'copyUrl').name('🔗 現在のシーンURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
+
+    const glbFolder = gui.addFolder('GLB Receiver (URL / File)');
+    glbFolder.add(params, 'glbUrl').name('📦 GLB URL (glb=)').onFinishChange((v) => { if (v) loadGlbFromUrl(v); syncStateToURL(true); });
+    glbFolder.add(shareActions, 'loadGlbUrlAction').name('⬇️ URLからGLBを受信');
+    glbFolder.add(shareActions, 'openGlbFilePicker').name('📂 ファイルからGLB読込');
+    glbFolder.add(params, 'glbScale', 0.1, 10.0, 0.05).name('スケール (gscale)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(false); });
+    glbFolder.add(params, 'glbFloatOnWater').name('🌊 波に浮かべる (gfloat)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(true); });
+    glbFolder.add(params, 'glbX', -100, 100, 0.5).name('X位置 (gx)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(false); });
+    glbFolder.add(params, 'glbY', -20, 30, 0.2).name('Y高さ/喫水 (gy)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(false); });
+    glbFolder.add(params, 'glbZ', -100, 100, 0.5).name('Z位置 (gz)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(false); });
+    glbFolder.add(params, 'glbRotY', 0, 360, 1).name('Y回転 (grot)').onChange(() => { applyTransformToReceivedGlb(); syncStateToURL(false); });
+    glbFolder.add(shareActions, 'removeGlbAction').name('🗑️ 受信GLBを削除');
 
     const windFolder = gui.addFolder('Wind & Flag Physics');
     windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速 (0.2〜 / 0.5からたなびく)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
@@ -2245,6 +2482,7 @@
     engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
 
     window.addEventListener('hashchange', () => {
+      const prevGlb = params.glbUrl;
       isApplyingFromURL = true;
       parseStateFromURL();
       syncAllUniformsFromParams();
@@ -2252,11 +2490,19 @@
       applyCameraFromParams();
       if (params.quality !== 'Auto') setRenderTier(params.quality);
       setUiVisibility(params.uiHidden);
+      if (params.glbUrl && params.glbUrl !== prevGlb) {
+        loadGlbFromUrl(params.glbUrl);
+      } else {
+        applyTransformToReceivedGlb();
+      }
       gui.controllersRecursive().forEach(c => c.updateDisplay());
       isApplyingFromURL = false;
     });
 
     if (params.uiHidden) setUiVisibility(true);
+    if (params.glbUrl) {
+      loadGlbFromUrl(params.glbUrl);
+    }
     syncStateToURL(true);
 
     // ==========================================
@@ -2297,6 +2543,10 @@
         camera.position.z = Math.cos(angle) * radius;
         camera.position.y = 7.5 + Math.sin(elapsed * 0.35) * 3.0;
         controls.target.set(0, 2.2, 0);
+      }
+
+      for (let i = 0; i < glbMixers.length; i++) {
+        glbMixers[i].update(dt);
       }
 
       worldMapGroup.traverse((obj) => {
