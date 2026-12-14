@@ -563,9 +563,22 @@
     const hemiLight = new THREE.HemisphereLight(0x8ecae6, 0x0a2e44, 1.35);
     scene.add(hemiLight);
 
-    const sunDirLight = new THREE.DirectionalLight(0xfff5e4, 2.8);
+    const sunDirLight = new THREE.DirectionalLight(0xfff5e4, 3.2);
+    sunDirLight.name = 'SunLightSource';
     sunDirLight.position.set(60, 90, 40);
+    sunDirLight.castShadow = true;
+    sunDirLight.shadow.mapSize.width = 2048;
+    sunDirLight.shadow.mapSize.height = 2048;
+    sunDirLight.shadow.camera.near = 1;
+    sunDirLight.shadow.camera.far = 600;
+    sunDirLight.shadow.camera.left = -120;
+    sunDirLight.shadow.camera.right = 120;
+    sunDirLight.shadow.camera.top = 120;
+    sunDirLight.shadow.camera.bottom = -120;
+    sunDirLight.shadow.bias = -0.0005;
+    sunDirLight.shadow.normalBias = 0.02;
     scene.add(sunDirLight);
+    scene.add(sunDirLight.target);
 
     const camera = new THREE.PerspectiveCamera(
       params.engineFov,
@@ -584,6 +597,8 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, params.engineDpr));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = params.engineExposure;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -731,18 +746,42 @@
       uniforms.uMoonPhase.value = params.moonPhase;
       uniforms.uStarIntensity.value = params.starIntensity;
 
-      const dayFactor = THREE.MathUtils.smoothstep(sunY, -0.08, 0.25);
+      const dayFactor = THREE.MathUtils.smoothstep(sunY, -0.06, 0.25);
       const moonFactor = THREE.MathUtils.smoothstep(moonY, -0.05, 0.25) * (1.0 - dayFactor);
-      if (dayFactor > 0.02) {
-        sunDirLight.position.copy(uniforms.uSunDir.value).multiplyScalar(150);
-        sunDirLight.intensity = 0.5 + dayFactor * 2.6;
-        sunDirLight.color.setHSL(0.08 + dayFactor * 0.04, 0.65 - dayFactor * 0.45, 0.72 + dayFactor * 0.25);
+      const focusTarget = (typeof controls !== 'undefined' && controls) ? controls.target : new THREE.Vector3(0, 0, 0);
+      sunDirLight.target.position.copy(focusTarget);
+      sunDirLight.target.updateMatrixWorld();
+
+      if (sunY > -0.06) {
+        const clampedSunDir = uniforms.uSunDir.value.clone();
+        if (clampedSunDir.y < 0.02) {
+          clampedSunDir.y = 0.02;
+          clampedSunDir.normalize();
+        }
+        sunDirLight.position.copy(focusTarget).addScaledVector(clampedSunDir, 220);
+        sunDirLight.intensity = 0.25 + dayFactor * 3.4;
+
+        const sunElev = Math.max(sunY, 0.0);
+        const opticalDepth = params.atmosphereDensity / (sunElev + 0.14);
+        const r = Math.min(1.0, Math.exp(-0.065 * 1.15 * opticalDepth) * 1.15);
+        const g = Math.min(1.0, Math.exp(-0.155 * 1.15 * opticalDepth) * 1.12);
+        const b = Math.min(1.0, Math.exp(-0.380 * 1.15 * opticalDepth) * 1.08);
+        sunDirLight.color.setRGB(r, g, b);
+        hemiLight.color.setRGB(0.45 + 0.35 * dayFactor, 0.62 + 0.25 * dayFactor, 0.85 + 0.15 * dayFactor);
+        hemiLight.groundColor.setRGB(0.05 + 0.15 * dayFactor, 0.18 + 0.22 * dayFactor, 0.28 + 0.22 * dayFactor);
       } else {
-        sunDirLight.position.copy(uniforms.uMoonDir.value).multiplyScalar(150);
-        sunDirLight.intensity = 0.25 + moonFactor * 0.75;
+        const clampedMoonDir = uniforms.uMoonDir.value.clone();
+        if (clampedMoonDir.y < 0.03) {
+          clampedMoonDir.y = 0.03;
+          clampedMoonDir.normalize();
+        }
+        sunDirLight.position.copy(focusTarget).addScaledVector(clampedMoonDir, 220);
+        sunDirLight.intensity = 0.15 + moonFactor * 0.85 * (0.35 + 0.65 * params.moonPhase);
         sunDirLight.color.setHex(0x88b4f8);
+        hemiLight.color.setHex(0x1b2d4f);
+        hemiLight.groundColor.setHex(0x05101d);
       }
-      hemiLight.intensity = 0.35 + dayFactor * 1.15 + moonFactor * 0.25;
+      hemiLight.intensity = 0.28 + dayFactor * 1.15 + moonFactor * 0.28;
 
       const hh = Math.floor(params.timeOfDay) % 24;
       const mm = Math.floor((params.timeOfDay % 1) * 60);
@@ -1874,6 +1913,8 @@
       modelRoot.traverse((child) => {
         if (child.isMesh) {
           child.frustumCulled = true;
+          child.castShadow = true;
+          child.receiveShadow = true;
           if (child.material) {
             child.material.envMapIntensity = 1.0;
             child.material.needsUpdate = true;
@@ -2548,6 +2589,7 @@
 
       controls.update();
       skyMesh.position.copy(camera.position);
+      updateCelestialBodies();
 
       updateBuoyancyAndWaveContact(elapsed, dt);
       updateFlagMeshes(elapsed);
