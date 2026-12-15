@@ -165,7 +165,7 @@
     }
 
     // ==========================================
-    // 1. URLハッシュ＆クエリ両対応の完全URLワールドマップエンジン
+    // 1. URLハッシュ＆クエリ両対応の完全URLワールドマップエンジン（非ブロック＆即時反映）
     // ==========================================
     const scenePresets = {
       '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
@@ -192,6 +192,8 @@
       }
       return merged;
     }
+
+    let lastRawUrlSignature = '';
 
     const params = {
       preset: 'Custom',
@@ -238,13 +240,17 @@
       engineToneMapping: 'aces',
       engineExposure: 1.05,
       engineFov: 55,
-      enginePanoInterval: 3,
+      enginePanoInterval: 1,
       engineEnableRotate: true,
       engineEnablePan: true,
       engineEnableZoom: true
     };
 
-    function parseStateFromURL() {
+    function parseStateFromURL(force = false) {
+      const sig = `${window.location.search}|${window.location.hash}`;
+      if (!force && sig === lastRawUrlSignature) return false;
+      lastRawUrlSignature = sig;
+
       const p = getCombinedUrlParams();
       const num = (k, fallback) => {
         if (!p.has(k)) return fallback;
@@ -313,9 +319,10 @@
       if (p.has('rotate')) params.engineEnableRotate = p.get('rotate') !== '0' && p.get('rotate') !== 'false';
       if (p.has('pan')) params.engineEnablePan = p.get('pan') !== '0' && p.get('pan') !== 'false';
       if (p.has('zoom')) params.engineEnableZoom = p.get('zoom') !== '0' && p.get('zoom') !== 'false';
+      return true;
     }
 
-    parseStateFromURL();
+    parseStateFromURL(true);
 
     let isApplyingFromURL = false;
     let urlSyncTimer = null;
@@ -377,11 +384,13 @@
       return p.toString();
     }
 
-    function syncStateToURL(immediate = false) {
-      if (isApplyingFromURL) return;
+    // URL使用側の操作やギミックをブロックしないよう、ユーザーが明示的にコピー・変更した時のみ同期
+    function syncStateToURL(immediate = false, explicitUserAction = false) {
+      if (isApplyingFromURL || !explicitUserAction) return;
       clearTimeout(urlSyncTimer);
       const write = () => {
         const hashStr = buildStateHashString();
+        lastRawUrlSignature = `${window.location.search}|#${hashStr}`;
         try {
           window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${hashStr}`);
         } catch (e) {
@@ -389,7 +398,7 @@
         }
       };
       if (immediate) write();
-      else urlSyncTimer = setTimeout(write, 200);
+      else urlSyncTimer = setTimeout(write, 120);
     }
 
     // ==========================================
@@ -474,8 +483,8 @@
         this.surfFilter.Q.value = 0.65;
         this.surfGain = this.ctx.createGain();
         this.surfGain.gain.value = 0.35;
-        surfSrc.connect(this.surfFilter);
-        this.surfFilter.connect(this.surfGain);
+        surfSrc.connect(surfFilter);
+        surfFilter.connect(this.surfGain);
         this.surfGain.connect(this.underwaterFilter);
         surfSrc.start();
 
@@ -539,13 +548,15 @@
     });
 
     // ==========================================
-    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ空間中心設計）
+    // 3. シーン・カメラ・レンダラー初期化（ワールドマップ空間中心設計・操作非ブロック）
     // ==========================================
     const scene = new THREE.Scene();
     scene.name = '3DWorldMapScene';
     scene.userData = {
       isWorldMap: true,
       role: 'world-map',
+      passThroughUrlControls: true,
+      instantUrlSync: true,
       description: '3D Spatial World Map Environment with wave buoyancy and pitch/roll simulation'
     };
 
@@ -599,6 +610,8 @@
     renderer.toneMappingExposure = params.engineExposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // URL使用側のUI/ギミック/操作イベントを絶対にブロックしない
+    renderer.domElement.style.touchAction = 'none';
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -627,9 +640,11 @@
       renderer.toneMapping = toneMapDict[params.engineToneMapping] ?? THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = Math.max(0.05, params.engineExposure);
 
-      controls.enableRotate = params.engineEnableRotate;
-      controls.enablePan = params.engineEnablePan;
-      controls.enableZoom = params.engineEnableZoom;
+      // URL側で明示的に無効化されていない限り操作は常に有効化
+      controls.enabled = true;
+      controls.enableRotate = params.engineEnableRotate !== false;
+      controls.enablePan = params.engineEnablePan !== false;
+      controls.enableZoom = params.engineEnableZoom !== false;
     }
 
     function applyCameraFromParams() {
@@ -640,8 +655,6 @@
     }
     applyEngineSettingsFromParams();
     applyCameraFromParams();
-
-    controls.addEventListener('change', () => syncStateToURL(false));
 
     // ==========================================
     // 4. 滑らかな3Dノイズボリュームテクスチャ（64x64x64）
@@ -1771,12 +1784,13 @@
     worldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 10. 3Dモデル空間ローダー＆非振動・波浮力・傾斜（外部ビューワーの毎フレーム座標リセットに対応）
+    // 10. URL使用側ギミック＆3Dモデル即時同期・非振動・波浮力
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
     const objLoader = new OBJLoader();
     let currentExternalModel = null;
+    let isLoadingModelUrl = '';
 
     function isFlagObjectName(obj) {
       let cur = obj;
@@ -1930,18 +1944,21 @@
     async function load3DModelFromUrl(url, options = { replacePrevious: true, autoFitToWorld: true }) {
       if (!url) return null;
       const cleanUrl = url.trim();
+      if (isLoadingModelUrl === cleanUrl) return null;
+      isLoadingModelUrl = cleanUrl;
       const lower = cleanUrl.split('?')[0].split('#')[0].toLowerCase();
 
       return new Promise((resolve, reject) => {
         const onLoaded = (rootObj) => {
+          isLoadingModelUrl = '';
           const placed = window.add3DModelToScene(rootObj, options);
           showToastMessage('🌍 3Dモデルをワールド空間に配置');
-          syncStateToURL(true);
           window.parent?.postMessage({ type: 'WORLD_MAP_MODEL_LOADED', url: cleanUrl }, '*');
           resolve(placed);
         };
 
         const onError = (err) => {
+          isLoadingModelUrl = '';
           console.error('3D Model load error:', err);
           showToastMessage('⚠️ 3Dモデルの読み込みに失敗しました');
           reject(err);
@@ -1987,26 +2004,107 @@
       }
     });
 
+    // URL側のギミック・状態をタイムラグなしで反映する汎用ハンドラ
+    function applyExternalStatePatch(data, applyCam = false) {
+      if (!data || typeof data !== 'object') return;
+      isApplyingFromURL = true;
+
+      const prevModelUrl = params.modelUrl;
+      let transformChanged = false;
+      let engineChanged = false;
+
+      if (typeof data.model === 'string') params.modelUrl = data.model;
+      else if (typeof data.modelUrl === 'string') params.modelUrl = data.modelUrl;
+
+      if (typeof data.scale === 'number') { params.modelScale = data.scale; transformChanged = true; }
+      if (typeof data.mscale === 'number') { params.modelScale = data.mscale; transformChanged = true; }
+      if (typeof data.x === 'number') { params.modelX = data.x; transformChanged = true; }
+      if (typeof data.mx === 'number') { params.modelX = data.mx; transformChanged = true; }
+      if (typeof data.y === 'number') { params.modelY = data.y; transformChanged = true; }
+      if (typeof data.my === 'number') { params.modelY = data.my; transformChanged = true; }
+      if (typeof data.z === 'number') { params.modelZ = data.z; transformChanged = true; }
+      if (typeof data.mz === 'number') { params.modelZ = data.mz; transformChanged = true; }
+      if (typeof data.rotY === 'number') { params.modelRotY = data.rotY; transformChanged = true; }
+      if (typeof data.mrot === 'number') { params.modelRotY = data.mrot; transformChanged = true; }
+
+      if (typeof data.autoWaveContact === 'boolean') params.autoWaveContact = data.autoWaveContact;
+      if (typeof data.sway === 'number') params.buoyancySway = data.sway;
+      if (typeof data.draft === 'number') params.buoyancyDraft = data.draft;
+
+      if (typeof data.timeOfDay === 'number') params.timeOfDay = data.timeOfDay;
+      if (typeof data.time === 'number') params.timeOfDay = data.time;
+      if (typeof data.sunAzimuth === 'number') params.sunAzimuth = data.sunAzimuth;
+      if (typeof data.az === 'number') params.sunAzimuth = data.az;
+      if (typeof data.windSpeed === 'number') params.windSpeed = clampWindSpeed(data.windSpeed);
+      if (typeof data.wind === 'number') params.windSpeed = clampWindSpeed(data.wind);
+      if (typeof data.windDirection === 'number') params.windDirection = data.windDirection;
+      if (typeof data.wdir === 'number') params.windDirection = data.wdir;
+      if (typeof data.waveHeight === 'number') params.waveHeight = data.waveHeight;
+      if (typeof data.wave === 'number') params.waveHeight = data.wave;
+      if (typeof data.choppiness === 'number') params.choppiness = data.choppiness;
+      if (typeof data.chop === 'number') params.choppiness = data.chop;
+      if (typeof data.collisionFoam === 'number') params.collisionFoam = data.collisionFoam;
+      if (typeof data.foam === 'number') params.collisionFoam = data.foam;
+      if (typeof data.waterClarity === 'number') params.waterClarity = data.waterClarity;
+      if (typeof data.clarity === 'number') params.waterClarity = data.clarity;
+      if (typeof data.cloudCoverage === 'number') params.cloudCoverage = data.cloudCoverage;
+      if (typeof data.cloud === 'number') params.cloudCoverage = data.cloud;
+      if (typeof data.atmosphereDensity === 'number') params.atmosphereDensity = data.atmosphereDensity;
+      if (typeof data.atmo === 'number') params.atmosphereDensity = data.atmo;
+
+      if (typeof data.cx === 'number') params.camX = data.cx;
+      if (typeof data.cy === 'number') params.camY = data.cy;
+      if (typeof data.cz === 'number') params.camZ = data.cz;
+      if (typeof data.tx === 'number') params.targetX = data.tx;
+      if (typeof data.ty === 'number') params.targetY = data.ty;
+      if (typeof data.tz === 'number') params.targetZ = data.tz;
+
+      if (typeof data.fov === 'number') { params.engineFov = data.fov; engineChanged = true; }
+      if (typeof data.exp === 'number') { params.engineExposure = data.exp; engineChanged = true; }
+      if (typeof data.dpr === 'number') { params.engineDpr = data.dpr; engineChanged = true; }
+
+      syncAllUniformsFromParams();
+      if (engineChanged) applyEngineSettingsFromParams();
+      if (applyCam) applyCameraFromParams();
+
+      if (params.modelUrl && params.modelUrl !== prevModelUrl) {
+        load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: data.autoFit !== false }).catch(() => {});
+      } else if (transformChanged) {
+        applyTransformToLoadedModel(currentExternalModel);
+      }
+
+      // 反射パノラマも即座に更新
+      renderer.setRenderTarget(skyPanoRT);
+      renderer.render(panoScene, panoCamera);
+      renderer.setRenderTarget(null);
+
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
+      isApplyingFromURL = false;
+    }
+
     window.addEventListener('message', (event) => {
       const data = event.data;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'LOAD_3D_MODEL' && data.url) {
-        params.modelUrl = data.url;
-        if (typeof data.scale === 'number') params.modelScale = data.scale;
-        if (typeof data.x === 'number') params.modelX = data.x;
-        if (typeof data.y === 'number') params.modelY = data.y;
-        if (typeof data.z === 'number') params.modelZ = data.z;
-        if (typeof data.autoWaveContact === 'boolean') params.autoWaveContact = data.autoWaveContact;
-        load3DModelFromUrl(data.url, { replacePrevious: data.replace !== false, autoFitToWorld: data.autoFit !== false });
+        applyExternalStatePatch({ ...data, model: data.url }, false);
+      } else if (
+        data.type === 'WORLD_MAP_SYNC' ||
+        data.type === 'URL_STATE_UPDATE' ||
+        data.type === 'GIMMICK_STATE' ||
+        data.type === 'SET_WORLD_STATE'
+      ) {
+        applyExternalStatePatch(data.payload || data, Boolean(data.applyCamera));
       } else if (data.type === 'QUERY_WORLD_MAP_CAPABILITIES') {
         event.source?.postMessage({
           type: 'WORLD_MAP_CAPABILITIES',
           role: 'world-map',
           isBackgroundOnly: false,
+          blocksUrlControls: false,
+          instantUrlSync: true,
           supports3DModelLoading: true,
           autoWaveContactBuoyancy: true,
           supportedFormats: ['glb', 'gltf', 'obj'],
-          api: ['loadModel(url)', 'addModel(object3D)', 'getWaveHeight(x, z)']
+          api: ['loadModel(url)', 'addModel(object3D)', 'getWaveHeight(x, z)', 'syncState(patch)']
         }, '*');
       }
     });
@@ -2016,6 +2114,8 @@
         type: 'WORLD_MAP_READY',
         role: 'world-map',
         isBackgroundOnly: false,
+        blocksUrlControls: false,
+        instantUrlSync: true,
         supports3DModelLoading: true,
         autoWaveContactBuoyancy: true
       }, '*');
@@ -2024,6 +2124,8 @@
     window.OceanWorldEngine = {
       role: 'world-map',
       isBackgroundOnly: false,
+      blocksUrlControls: false,
+      instantUrlSync: true,
       scene,
       worldMapGroup,
       loadedModelsGroup,
@@ -2033,7 +2135,8 @@
       params,
       getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
       addModel: window.add3DModelToScene,
-      loadModel: load3DModelFromUrl
+      loadModel: load3DModelFromUrl,
+      syncState: (patch, applyCam = false) => applyExternalStatePatch(patch, applyCam)
     };
 
     // ==========================================
@@ -2058,7 +2161,6 @@
         const obj = body.obj;
         if (!obj || !obj.parent) continue;
 
-        // 外部スクリプトが前フレームのYを上書きリセットしたか判定し、基準高さ(baseY)を正確に取得
         const wasOverwrittenExternally = Math.abs(obj.position.y - body.lastFinalY) > 1e-4;
         const baseY = wasOverwrittenExternally ? obj.position.y : (obj.position.y - body.appliedWaveY);
         const currentYaw = obj.rotation.y;
@@ -2364,31 +2466,32 @@
     }
 
     // ==========================================
-    // 14. UI コントロール＆URL双方向同期
+    // 14. UI コントロール＆URL側ギミック即時反映
     // ==========================================
     const gui = new GUI({ title: 'World Map Engine' });
 
-    function setUiVisibility(hidden) {
+    function setUiVisibility(hidden, explicitUserAction = false) {
       params.uiHidden = hidden;
       gui.domElement.style.display = hidden ? 'none' : 'block';
       audioBadge.style.display = hidden ? 'none' : 'block';
       document.getElementById('ui-overlay').style.opacity = hidden ? '0' : '1';
       document.getElementById('show-ui-btn').style.display = hidden ? 'block' : 'none';
-      syncStateToURL(true);
+      syncStateToURL(true, explicitUserAction);
     }
 
     const shareActions = {
       copyUrl: () => {
-        syncStateToURL(true);
+        syncStateToURL(true, true);
         const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${buildStateHashString()}`;
         navigator.clipboard?.writeText(fullUrl).then(() => {
           showToastMessage('ワールドマップURLをクリップボードにコピーしました！');
         });
       },
-      hideUi: () => setUiVisibility(true),
+      hideUi: () => setUiVisibility(true, true),
       rescanFlags: () => scanSceneForFlagMeshes(),
       loadModelNow: () => {
         if (params.modelUrl) {
+          isLoadingModelUrl = '';
           load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: true });
         }
       },
@@ -2400,17 +2503,11 @@
         currentExternalModel = null;
         params.modelUrl = '';
         gui.controllersRecursive().forEach(c => c.updateDisplay());
-        syncStateToURL(true);
+        syncStateToURL(true, true);
       }
     };
 
-    document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
-
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'h' || e.key === 'H') {
-        setUiVisibility(!params.uiHidden);
-      }
-    });
+    document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false, true));
 
     function syncAllUniformsFromParams() {
       updateCelestialBodies();
@@ -2435,71 +2532,71 @@
       Object.assign(params, p);
       syncAllUniformsFromParams();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
-      syncStateToURL(true);
+      syncStateToURL(true, true);
     });
 
     gui.add(params, 'quality', ['Auto', 'Low', 'Medium', 'High']).name('画質・軽さ設定').onChange((q) => {
       if (q !== 'Auto') setRenderTier(q);
-      syncStateToURL(true);
+      syncStateToURL(true, true);
     });
 
-    gui.add(params, 'autoFly').name('🚁 自動ドローン飛行').onChange(() => syncStateToURL(true));
-    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false));
+    gui.add(params, 'autoFly').name('🚁 自動ドローン飛行').onChange(() => syncStateToURL(true, true));
+    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false, true));
     gui.add(shareActions, 'copyUrl').name('🔗 ワールドマップURLをコピー');
     gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
     const modelFolder = gui.addFolder('🌍 3D Model & Wave Buoyancy');
     modelFolder.add(params, 'modelUrl').name('3DモデルURL (.glb/.gltf)');
     modelFolder.add(shareActions, 'loadModelNow').name('📥 3D空間に読み込み・配置');
-    modelFolder.add(params, 'autoWaveContact').name('⛵ 波接触で自動的に揺れる').onChange(() => syncStateToURL(true));
-    modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('🌊 船体揺れの強さ').onChange(() => syncStateToURL(false));
-    modelFolder.add(params, 'buoyancyDraft', -2.0, 2.0, 0.05).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false));
-    modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
-    modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false); });
+    modelFolder.add(params, 'autoWaveContact').name('⛵ 波接触で自動的に揺れる').onChange(() => syncStateToURL(true, true));
+    modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('🌊 船体揺れの強さ').onChange(() => syncStateToURL(false, true));
+    modelFolder.add(params, 'buoyancyDraft', -2.0, 2.0, 0.05).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false, true));
+    modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
     modelFolder.add(shareActions, 'clearModel').name('🗑️ 配置モデルをクリア');
 
     const windFolder = gui.addFolder('Wind & Flag Physics');
-    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
-    windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false); });
+    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速').onChange(() => { updateWindUniforms(); syncStateToURL(false, true); });
+    windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false, true); });
     windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
 
     const wakeFolder = gui.addFolder('Voyage & Wake Trail');
-    wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('🌊 航跡の波変形・白波').onChange(v => { uniforms.uWakeStrength.value = v; syncStateToURL(false); });
-    wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('⏳ 航跡の残りやすさ').onChange(v => { uniforms.uWakePersistence.value = v; syncStateToURL(false); });
+    wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('🌊 航跡の波変形・白波').onChange(v => { uniforms.uWakeStrength.value = v; syncStateToURL(false, true); });
+    wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('⏳ 航跡の残りやすさ').onChange(v => { uniforms.uWakePersistence.value = v; syncStateToURL(false, true); });
 
     const timeFolder = gui.addFolder('Day-Night Cycle & Celestial');
-    const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
-    timeFolder.add(params, 'dayNightCycle').name('⏳ 昼夜サイクル自動進行').onChange(() => syncStateToURL(true));
-    timeFolder.add(params, 'cycleSpeed', 0.05, 2.0, 0.05).name('サイクル進行速度').onChange(() => syncStateToURL(false));
-    timeFolder.add(params, 'sunAzimuth', 0, 360, 1).name('天体の方角').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
-    timeFolder.add(params, 'moonPhase', 0.05, 1.0, 0.02).name('月の満ち欠け (月齢)').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
-    timeFolder.add(params, 'starIntensity', 0.0, 2.5, 0.05).name('星空・天の川の輝き').onChange(() => { updateCelestialBodies(); syncStateToURL(false); });
+    const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'dayNightCycle').name('⏳ 昼夜サイクル自動進行').onChange(() => syncStateToURL(true, true));
+    timeFolder.add(params, 'cycleSpeed', 0.05, 2.0, 0.05).name('サイクル進行速度').onChange(() => syncStateToURL(false, true));
+    timeFolder.add(params, 'sunAzimuth', 0, 360, 1).name('天体の方角').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'moonPhase', 0.05, 1.0, 0.02).name('月の満ち欠け (月齢)').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'starIntensity', 0.0, 2.5, 0.05).name('星空・天の川の輝き').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
 
     const envFolder = gui.addFolder('Atmosphere & Clouds');
-    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(false); });
-    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(false); });
-    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(false); });
-    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false); });
+    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false, true); });
 
     const waveFolder = gui.addFolder('Ocean & Wave Collision');
-    waveFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false); });
-    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false); });
-    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false); });
-    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false); });
-    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(false); });
+    waveFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false, true); });
+    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(false, true); });
 
     const uwFolder = gui.addFolder('Underwater');
-    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.5, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false); });
+    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.5, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false, true); });
     uwFolder.add({ dive: () => {
       params.autoFly = false;
       camera.position.set(0, -4.5, 16);
       controls.target.set(0, -1.2, 0);
       controls.update();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
-      syncStateToURL(true);
+      syncStateToURL(true, true);
     }}, 'dive').name('水中に潜る');
     uwFolder.add({ surface: () => {
       params.autoFly = false;
@@ -2507,42 +2604,48 @@
       controls.target.set(0, 2.5, 0);
       controls.update();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
-      syncStateToURL(true);
+      syncStateToURL(true, true);
     }}, 'surface').name('海上に戻る');
 
     const engineFolder = gui.addFolder('Render Engine URL');
-    engineFolder.add(params, 'engineDpr', 0.5, 2.5, 0.05).name('解像度倍率上限 (dpr)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
-    engineFolder.add(params, 'engineToneMapping', ['aces', 'agx', 'cineon', 'reinhard', 'linear', 'none']).name('トーンマッピング (tm)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
-    engineFolder.add(params, 'engineExposure', 0.2, 2.5, 0.05).name('露光量 (exp)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
-    engineFolder.add(params, 'engineFov', 25, 105, 1).name('視野角 FOV (fov)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false); });
-    engineFolder.add(params, 'enginePanoInterval', 1, 10, 1).name('反射更新間隔 (pano)').onChange(() => { syncStateToURL(false); });
-    engineFolder.add(params, 'engineEnableRotate').name('回転操作 (rotate)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
-    engineFolder.add(params, 'engineEnablePan').name('移動操作 (pan)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
-    engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true); });
+    engineFolder.add(params, 'engineDpr', 0.5, 2.5, 0.05).name('解像度倍率上限 (dpr)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineToneMapping', ['aces', 'agx', 'cineon', 'reinhard', 'linear', 'none']).name('トーンマッピング (tm)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineExposure', 0.2, 2.5, 0.05).name('露光量 (exp)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineFov', 25, 105, 1).name('視野角 FOV (fov)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'enginePanoInterval', 1, 10, 1).name('反射更新間隔 (pano)').onChange(() => { syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineEnableRotate').name('回転操作 (rotate)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineEnablePan').name('移動操作 (pan)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
 
-    window.addEventListener('hashchange', () => {
+    function handleUrlStateChange(applyCam = false) {
       const prevModelUrl = params.modelUrl;
       isApplyingFromURL = true;
-      parseStateFromURL();
-      syncAllUniformsFromParams();
-      applyEngineSettingsFromParams();
-      applyCameraFromParams();
-      if (params.modelUrl && params.modelUrl !== prevModelUrl) {
-        load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
-      } else {
-        applyTransformToLoadedModel(currentExternalModel);
+      const changed = parseStateFromURL(false);
+      if (changed) {
+        syncAllUniformsFromParams();
+        applyEngineSettingsFromParams();
+        if (applyCam) applyCameraFromParams();
+        if (params.modelUrl && params.modelUrl !== prevModelUrl) {
+          load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
+        } else {
+          applyTransformToLoadedModel(currentExternalModel);
+        }
+        setUiVisibility(params.uiHidden, false);
+        gui.controllersRecursive().forEach(c => c.updateDisplay());
+        renderer.setRenderTarget(skyPanoRT);
+        renderer.render(panoScene, panoCamera);
+        renderer.setRenderTarget(null);
       }
-      if (params.quality !== 'Auto') setRenderTier(params.quality);
-      setUiVisibility(params.uiHidden);
-      gui.controllersRecursive().forEach(c => c.updateDisplay());
       isApplyingFromURL = false;
-    });
+    }
 
-    if (params.uiHidden) setUiVisibility(true);
-    syncStateToURL(true);
+    window.addEventListener('hashchange', () => handleUrlStateChange(false));
+    window.addEventListener('popstate', () => handleUrlStateChange(false));
+
+    if (params.uiHidden) setUiVisibility(true, false);
 
     // ==========================================
-    // 15. リサイズ対応＆メインループ
+    // 15. リサイズ対応＆メインループ（毎フレームURL状態も即座に確認・反映）
     // ==========================================
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
@@ -2559,6 +2662,10 @@
 
     function animate() {
       requestAnimationFrame(animate);
+
+      // URL使用側の変更（pushState / hash / search直書き等）をフレーム遅延なしで即反映
+      handleUrlStateChange(false);
+
       const elapsed = clock.getElapsedTime();
       const dt = Math.min(elapsed - lastTime, 0.1);
       lastTime = elapsed;
@@ -2594,7 +2701,7 @@
       updateBuoyancyAndWaveContact(elapsed, dt);
       updateFlagMeshes(elapsed);
 
-      if (frameCount % params.enginePanoInterval === 0) {
+      if (frameCount % Math.max(1, params.enginePanoInterval) === 0) {
         renderer.setRenderTarget(skyPanoRT);
         renderer.render(panoScene, panoCamera);
         renderer.setRenderTarget(null);
