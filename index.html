@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>3D Ocean Field Viewer</title>
+  <title>3D Field Map Direct Renderer (Non-Destructive URL Sync)</title>
+  <meta name="application-name" content="3DFieldMapEngine" />
+  <meta name="description" content="3D field map renderer that preserves host logic, gimmicks, controls, and camera switching alongside URL parameters." />
   <style>
     * {
       margin: 0;
@@ -19,7 +21,11 @@
       user-select: none;
       -webkit-user-select: none;
     }
-    canvas {
+    body.embedded-in-host {
+      background: transparent !important;
+      overflow: visible;
+    }
+    canvas.standalone-canvas {
       display: block;
       width: 100vw;
       height: 100vh;
@@ -120,21 +126,21 @@
     }
   </style>
 </head>
-<body>
+<body data-scene-role="field-map" data-spatial-engine="threejs">
   <button id="audio-badge">🔇 タップして波の音 ON</button>
   <div id="ui-overlay">
-    <strong>3D OCEAN FIELD VIEWER</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span> <span id="buoyancy-display"></span><br />
-    ドラッグで回転 / 右ドラッグで平行移動 / スクロールで拡大縮小 / 3Dモデル(.glb/.gltf/.obj)をドロップで配置
+    <strong>3D FIELD MAP DIRECT RENDERER</strong> <span id="fps-counter"></span> <span id="clock-display"></span> <span id="wind-display"></span> <span id="buoyancy-display"></span> <span id="host-link-status"></span><br />
+    既存ロジック・ギミック・操作・カメラ切り替えを尊重しつつURL状態を非破壊で同期
   </div>
   <button id="show-ui-btn">UIを表示</button>
-  <div id="toast">通知</div>
-  <div id="drop-zone-overlay">🌊 3Dモデル（.glb / .gltf / .obj）をドロップして配置</div>
+  <div id="toast">フィールドマップURLをクリップボードにコピーしました！</div>
+  <div id="drop-zone-overlay">🗺️ 3Dモデル（.glb / .gltf）をドロップしてフィールドマップに配置</div>
 
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
         "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20.0/dist/lil-gui.esm.min.js"
       }
     }
@@ -154,7 +160,7 @@
       return Math.max(MIN_WIND_SPEED, Number.isFinite(val) ? val : MIN_WIND_SPEED);
     }
 
-    function showToastMessage(msg, duration = 2400) {
+    function showToastMessage(msg, duration = 2600) {
       const toast = document.getElementById('toast');
       if (!toast) return;
       toast.textContent = msg;
@@ -164,7 +170,253 @@
     }
 
     // ==========================================
-    // 1. リアルタイム物理海洋音響シンセサイザー
+    // 1. 非破壊URLパラメータ取得（他のロジックや操作を上書き・無効化しない）
+    // ==========================================
+    const scenePresets = {
+      '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
+      '黄金の夕暮れ': { timeOfDay: 17.65, dayNightCycle: false, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
+      '満天の星と月夜': { timeOfDay: 22.4, dayNightCycle: false, sunAzimuth: 215, atmosphereDensity: 0.95, cloudCoverage: 0.34, cloudDensity: 1.05, windSpeed: 0.72, waveHeight: 0.65, choppiness: 1.05, collisionFoam: 0.75, waterClarity: 0.85 },
+      '嵐の外洋・激浪': { timeOfDay: 15.2, dayNightCycle: false, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
+      '24時間タイムラプス': { timeOfDay: 16.5, dayNightCycle: true, cycleSpeed: 0.35, sunAzimuth: 215, atmosphereDensity: 1.05, cloudCoverage: 0.45, cloudDensity: 1.2, windSpeed: 1.1, waveHeight: 0.95, choppiness: 1.35, collisionFoam: 1.1, waterClarity: 0.85 }
+    };
+
+    const presetAliases = {
+      tropical: '南国の快晴',
+      sunset: '黄金の夕暮れ',
+      night: '満天の星と月夜',
+      storm: '嵐の外洋・激浪',
+      timelapse: '24時間タイムラプス'
+    };
+
+    function getCombinedUrlParams() {
+      const merged = new URLSearchParams(window.location.search);
+      try {
+        if (window.parent && window.parent !== window && window.parent.location?.search) {
+          const parentSearch = new URLSearchParams(window.parent.location.search);
+          parentSearch.forEach((v, k) => { if (!merged.has(k)) merged.set(k, v); });
+        }
+      } catch (_) {}
+
+      if (window.location.hash && window.location.hash.length > 1) {
+        const hashParams = new URLSearchParams(window.location.hash.substring(1));
+        hashParams.forEach((v, k) => merged.set(k, v));
+      }
+      return merged;
+    }
+
+    let lastRawUrlSignature = '';
+    let hasAppliedInitialUrlCamera = false;
+    let userTookCameraControl = false;
+
+    const params = {
+      preset: 'Custom',
+      quality: 'Auto',
+      autoFly: false,
+      uiHidden: false,
+      fieldMapMode: true,
+      allowUrlCameraOverride: false, // 既定は false：URL使用側のカメラ切り替えを絶対に固定・無効化しない
+      modelUrl: '',
+      modelScale: 1.0,
+      modelX: 0.0,
+      modelY: 0.0,
+      modelZ: 0.0,
+      modelRotY: 0.0,
+      autoWaveContact: true,
+      buoyancySway: 1.0,
+      buoyancyDraft: 0.0,
+      soundVolume: 0.70,
+      timeOfDay: 16.2,
+      dayNightCycle: false,
+      cycleSpeed: 0.25,
+      sunAzimuth: 215.0,
+      moonPhase: 0.88,
+      starIntensity: 1.15,
+      atmosphereDensity: 1.0,
+      cloudCoverage: 0.44,
+      cloudDensity: 1.25,
+      cloudSpeed: 1.0,
+      windSpeed: 1.15,
+      windDirection: 35.0,
+      waveHeight: 1.0,
+      choppiness: 1.4,
+      collisionFoam: 1.2,
+      waterClarity: 0.78,
+      godRaysIntensity: 1.25,
+      wakeStrength: 1.25,
+      wakePersistence: 1.0,
+      camX: 0,
+      camY: 11,
+      camZ: 40,
+      targetX: 0,
+      targetY: 2.5,
+      targetZ: 0,
+      engineDpr: 1.5,
+      engineToneMapping: 'aces',
+      engineExposure: 1.05,
+      engineFov: 55,
+      enginePanoInterval: 1,
+      engineEnableRotate: true,
+      engineEnablePan: true,
+      engineEnableZoom: true
+    };
+
+    function parseStateFromURL(force = false) {
+      let parentSig = '';
+      try {
+        if (window.parent && window.parent !== window) {
+          parentSig = `${window.parent.location?.search || ''}|${window.parent.location?.hash || ''}`;
+        }
+      } catch (_) {}
+      const sig = `${window.location.search}|${window.location.hash}|${parentSig}`;
+      if (!force && sig === lastRawUrlSignature) return false;
+      lastRawUrlSignature = sig;
+
+      const p = getCombinedUrlParams();
+      const num = (k, fallback) => {
+        if (!p.has(k)) return fallback;
+        const v = parseFloat(p.get(k));
+        return Number.isFinite(v) ? v : fallback;
+      };
+
+      if (p.has('preset')) {
+        const rawPreset = p.get('preset');
+        const resolvedName = presetAliases[rawPreset.toLowerCase()] || rawPreset;
+        if (scenePresets[resolvedName]) {
+          params.preset = resolvedName;
+          Object.assign(params, scenePresets[resolvedName]);
+        }
+      }
+
+      if (p.has('q')) params.quality = p.get('q');
+      if (p.has('fly')) params.autoFly = p.get('fly') === '1' || p.get('fly') === 'true';
+      if (p.has('ui')) params.uiHidden = p.get('ui') === '0' || p.get('ui') === 'false';
+      if (p.has('cycle')) params.dayNightCycle = p.get('cycle') === '1' || p.get('cycle') === 'true';
+      if (p.has('camlock')) params.allowUrlCameraOverride = p.get('camlock') === '1' || p.get('camlock') === 'true';
+
+      const incomingModel = p.get('model') || p.get('gltf') || p.get('glb') || p.get('sceneUrl') || '';
+      if (incomingModel) params.modelUrl = incomingModel;
+      params.modelScale = num('mscale', params.modelScale);
+      params.modelX = num('mx', params.modelX);
+      params.modelY = num('my', params.modelY);
+      params.modelZ = num('mz', params.modelZ);
+      params.modelRotY = num('mrot', params.modelRotY);
+      if (p.has('wcontact')) params.autoWaveContact = p.get('wcontact') !== '0' && p.get('wcontact') !== 'false';
+      params.buoyancySway = num('sway', params.buoyancySway);
+      params.buoyancyDraft = num('draft', params.buoyancyDraft);
+
+      params.soundVolume = num('vol', params.soundVolume);
+      params.timeOfDay = num('time', params.timeOfDay);
+      params.cycleSpeed = num('cspeed2', params.cycleSpeed);
+      params.sunAzimuth = num('az', params.sunAzimuth);
+      params.moonPhase = num('mphase', params.moonPhase);
+      params.starIntensity = num('stars', params.starIntensity);
+      params.atmosphereDensity = num('atmo', params.atmosphereDensity);
+      params.cloudCoverage = num('cloud', params.cloudCoverage);
+      params.cloudDensity = num('cdens', params.cloudDensity);
+      params.cloudSpeed = num('cspeed', params.cloudSpeed);
+      params.windSpeed = clampWindSpeed(num('wind', params.windSpeed));
+      params.windDirection = num('wdir', params.windDirection);
+      params.waveHeight = num('wave', params.waveHeight);
+      params.choppiness = num('chop', params.choppiness);
+      params.collisionFoam = num('foam', params.collisionFoam);
+      params.waterClarity = num('clarity', params.waterClarity);
+      params.godRaysIntensity = num('rays', params.godRaysIntensity);
+      params.wakeStrength = num('wake', params.wakeStrength);
+      params.wakePersistence = num('wkeep', params.wakePersistence);
+
+      if (p.has('cx') || p.has('cy') || p.has('cz') || p.has('tx') || p.has('ty') || p.has('tz')) {
+        params.camX = num('cx', params.camX);
+        params.camY = num('cy', params.camY);
+        params.camZ = num('cz', params.camZ);
+        params.targetX = num('tx', params.targetX);
+        params.targetY = num('ty', params.targetY);
+        params.targetZ = num('tz', params.targetZ);
+      }
+
+      params.engineDpr = num('dpr', params.engineDpr);
+      if (p.has('tm')) params.engineToneMapping = p.get('tm').toLowerCase();
+      params.engineExposure = num('exp', params.engineExposure);
+      params.engineFov = num('fov', params.engineFov);
+      params.enginePanoInterval = Math.max(1, Math.round(num('pano', params.enginePanoInterval)));
+      if (p.has('rotate')) params.engineEnableRotate = p.get('rotate') !== '0' && p.get('rotate') !== 'false';
+      if (p.has('pan')) params.engineEnablePan = p.get('pan') !== '0' && p.get('pan') !== 'false';
+      if (p.has('zoom')) params.engineEnableZoom = p.get('zoom') !== '0' && p.get('zoom') !== 'false';
+      return true;
+    }
+
+    parseStateFromURL(true);
+
+    let isApplyingFromURL = false;
+    let urlSyncTimer = null;
+
+    function buildStateHashString() {
+      const p = new URLSearchParams();
+      p.set('mode', 'field');
+      if (params.allowUrlCameraOverride) p.set('camlock', '1');
+      if (params.modelUrl) {
+        p.set('model', params.modelUrl);
+        if (params.modelScale !== 1.0) p.set('mscale', params.modelScale.toFixed(2));
+        if (params.modelX !== 0.0) p.set('mx', params.modelX.toFixed(2));
+        if (params.modelY !== 0.0) p.set('my', params.modelY.toFixed(2));
+        if (params.modelZ !== 0.0) p.set('mz', params.modelZ.toFixed(2));
+        if (params.modelRotY !== 0.0) p.set('mrot', Math.round(params.modelRotY));
+      }
+      if (!params.autoWaveContact) p.set('wcontact', '0');
+      if (params.buoyancySway !== 1.0) p.set('sway', params.buoyancySway.toFixed(2));
+      if (params.buoyancyDraft !== 0.0) p.set('draft', params.buoyancyDraft.toFixed(2));
+      if (params.preset !== 'Custom') {
+        const revAlias = Object.entries(presetAliases).find(([, v]) => v === params.preset);
+        p.set('preset', revAlias ? revAlias[0] : params.preset);
+      }
+      p.set('q', params.quality);
+      if (params.autoFly) p.set('fly', '1');
+      if (params.uiHidden) p.set('ui', '0');
+      if (params.dayNightCycle) p.set('cycle', '1');
+      p.set('time', params.timeOfDay.toFixed(2));
+      p.set('az', Math.round(params.sunAzimuth));
+      p.set('mphase', params.moonPhase.toFixed(2));
+      p.set('stars', params.starIntensity.toFixed(2));
+      p.set('vol', params.soundVolume.toFixed(2));
+      p.set('atmo', params.atmosphereDensity.toFixed(2));
+      p.set('cloud', params.cloudCoverage.toFixed(2));
+      p.set('cdens', params.cloudDensity.toFixed(2));
+      p.set('cspeed', params.cloudSpeed.toFixed(1));
+      p.set('wind', clampWindSpeed(params.windSpeed).toFixed(2));
+      p.set('wdir', Math.round(params.windDirection));
+      p.set('wave', params.waveHeight.toFixed(2));
+      p.set('chop', params.choppiness.toFixed(2));
+      p.set('foam', params.collisionFoam.toFixed(2));
+      p.set('clarity', params.waterClarity.toFixed(2));
+      p.set('rays', params.godRaysIntensity.toFixed(2));
+      p.set('wake', params.wakeStrength.toFixed(2));
+      p.set('wkeep', params.wakePersistence.toFixed(2));
+      p.set('dpr', params.engineDpr.toFixed(2));
+      p.set('tm', params.engineToneMapping);
+      p.set('exp', params.engineExposure.toFixed(2));
+      p.set('fov', params.engineFov.toFixed(1));
+      p.set('pano', String(params.enginePanoInterval));
+      return p.toString();
+    }
+
+    // 他のロジックや操作を壊さないよう、明示的なコピー操作時のみハッシュ更新
+    function syncStateToURL(immediate = false, explicitUserAction = false) {
+      if (isApplyingFromURL || !explicitUserAction) return;
+      clearTimeout(urlSyncTimer);
+      const write = () => {
+        const hashStr = buildStateHashString();
+        lastRawUrlSignature = `${window.location.search}|#${hashStr}`;
+        try {
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${hashStr}`);
+        } catch (e) {
+          window.location.hash = hashStr;
+        }
+      };
+      if (immediate) write();
+      else urlSyncTimer = setTimeout(write, 120);
+    }
+
+    // ==========================================
+    // 2. Web Audio API リアルタイム物理海洋音響シンセサイザー
     // ==========================================
     class ProceduralOceanAudio {
       constructor() {
@@ -310,96 +562,98 @@
     });
 
     // ==========================================
-    // 2. 独立した Three.js Scene / Camera / Renderer / Controls
+    // 3. 外部URLエンジン検出＆カメラ切り替え・既存ギミック尊重
     // ==========================================
-    const scenePresets = {
-      '南国の快晴': { timeOfDay: 10.5, dayNightCycle: false, sunAzimuth: 210, atmosphereDensity: 0.9, cloudCoverage: 0.42, cloudDensity: 1.2, windSpeed: 1.0, waveHeight: 0.85, choppiness: 1.25, collisionFoam: 1.0, waterClarity: 1.15 },
-      '黄金の夕暮れ': { timeOfDay: 17.65, dayNightCycle: false, sunAzimuth: 225, atmosphereDensity: 1.35, cloudCoverage: 0.56, cloudDensity: 1.35, windSpeed: 1.15, waveHeight: 1.1, choppiness: 1.45, collisionFoam: 1.2, waterClarity: 0.75 },
-      '満天の星と月夜': { timeOfDay: 22.4, dayNightCycle: false, sunAzimuth: 215, atmosphereDensity: 0.95, cloudCoverage: 0.34, cloudDensity: 1.05, windSpeed: 0.72, waveHeight: 0.65, choppiness: 1.05, collisionFoam: 0.75, waterClarity: 0.85 },
-      '嵐の外洋・激浪': { timeOfDay: 15.2, dayNightCycle: false, sunAzimuth: 200, atmosphereDensity: 1.5, cloudCoverage: 0.85, cloudDensity: 1.85, windSpeed: 1.85, waveHeight: 1.85, choppiness: 1.85, collisionFoam: 1.85, waterClarity: 0.45 },
-      '24時間タイムラプス': { timeOfDay: 16.5, dayNightCycle: true, cycleSpeed: 0.35, sunAzimuth: 215, atmosphereDensity: 1.05, cloudCoverage: 0.45, cloudDensity: 1.2, windSpeed: 1.1, waveHeight: 0.95, choppiness: 1.35, collisionFoam: 1.1, waterClarity: 0.85 }
+    function detectHostEngineContext() {
+      const candidates = [];
+      try {
+        if (window.parent && window.parent !== window) {
+          candidates.push(window.parent);
+        }
+      } catch (_) {}
+      candidates.push(window);
+
+      for (const scope of candidates) {
+        try {
+          const bridge = scope.FieldMapHostBridge || scope.OceanWorldHostBridge || scope.__FIELD_MAP_HOST__;
+          const hostScene = bridge?.scene || scope.__THREE_SCENE__ || scope.scene || null;
+          const hostRenderer = bridge?.renderer || scope.__THREE_RENDERER__ || scope.renderer || null;
+          const hostCamera = bridge?.camera || scope.__THREE_CAMERA__ || scope.camera || null;
+
+          if (hostScene && hostScene.isScene) {
+            return {
+              scope,
+              bridge,
+              hostScene,
+              hostRenderer: (hostRenderer && hostRenderer.isWebGLRenderer) ? hostRenderer : null,
+              hostCamera: (hostCamera && hostCamera.isCamera) ? hostCamera : null
+            };
+          }
+          if (hostRenderer && hostRenderer.isWebGLRenderer) {
+            return {
+              scope,
+              bridge,
+              hostScene: null,
+              hostRenderer,
+              hostCamera: (hostCamera && hostCamera.isCamera) ? hostCamera : null
+            };
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    let hostCtx = detectHostEngineContext();
+
+    const standaloneScene = new THREE.Scene();
+    standaloneScene.name = '3DFieldMapScene';
+    standaloneScene.userData = {
+      isFieldMap: true,
+      role: 'field-map',
+      nonDestructiveUrl: true,
+      respectsCameraSwitching: true
     };
 
-    const params = {
-      preset: 'Custom',
-      quality: 'Auto',
-      autoFly: false,
-      uiHidden: false,
-      modelScale: 1.0,
-      modelX: 0.0,
-      modelY: 0.0,
-      modelZ: 0.0,
-      modelRotY: 0.0,
-      autoWaveContact: true,
-      buoyancySway: 1.0,
-      buoyancyDraft: 0.0,
-      soundVolume: 0.70,
-      timeOfDay: 16.2,
-      dayNightCycle: false,
-      cycleSpeed: 0.25,
-      sunAzimuth: 215.0,
-      moonPhase: 0.88,
-      starIntensity: 1.15,
-      atmosphereDensity: 1.0,
-      cloudCoverage: 0.44,
-      cloudDensity: 1.25,
-      cloudSpeed: 1.0,
-      windSpeed: 1.15,
-      windDirection: 35.0,
-      waveHeight: 1.0,
-      choppiness: 1.4,
-      collisionFoam: 1.2,
-      waterClarity: 0.78,
-      godRaysIntensity: 1.25,
-      wakeStrength: 1.25,
-      wakePersistence: 1.0
-    };
+    const standaloneCamera = new THREE.PerspectiveCamera(
+      params.engineFov,
+      window.innerWidth / window.innerHeight,
+      0.03,
+      5000
+    );
+    standaloneCamera.position.set(params.camX, params.camY, params.camZ);
 
-    const scene = new THREE.Scene();
-    scene.name = 'OceanFieldScene';
-
-    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.03, 5000);
-    camera.position.set(0, 11, 40);
-
-    // 外部・別ロジックからカメラを切り替えた時もそのまま追従できるよう管理
-    let activeCamera = camera;
-
-    const renderer = new THREE.WebGLRenderer({
+    const standaloneRenderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
       depth: true
     });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    document.body.appendChild(renderer.domElement);
+    standaloneRenderer.setSize(window.innerWidth, window.innerHeight);
+    standaloneRenderer.setPixelRatio(Math.min(window.devicePixelRatio, params.engineDpr));
+    standaloneRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    standaloneRenderer.toneMappingExposure = params.engineExposure;
+    standaloneRenderer.shadowMap.enabled = true;
+    standaloneRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    standaloneRenderer.domElement.className = 'standalone-canvas';
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.05;
-    controls.maxPolarAngle = Math.PI * 0.98;
-    controls.minPolarAngle = 0.02;
-    controls.minDistance = 1.0;
-    controls.maxDistance = 600.0;
-    controls.target.set(0, 2.5, 0);
-    controls.update();
+    let standaloneControls = null;
 
-    controls.addEventListener('start', () => {
-      params.autoFly = false;
-    });
+    let activeTargetScene = hostCtx?.hostScene || standaloneScene;
+    let activeCamera = hostCtx?.hostCamera || standaloneCamera;
+
+    const fieldMapGroup = new THREE.Group();
+    fieldMapGroup.name = 'FieldMapRoot';
+    fieldMapGroup.userData.isFieldMap = true;
+    fieldMapGroup.userData.role = 'field-map-terrain-and-sky';
 
     const loadedModelsGroup = new THREE.Group();
-    loadedModelsGroup.name = 'PlacedModels';
-    scene.add(loadedModelsGroup);
+    loadedModelsGroup.name = 'FieldMapPlacedModels';
+    loadedModelsGroup.userData.isFieldMapModels = true;
+    fieldMapGroup.add(loadedModelsGroup);
 
     const hemiLight = new THREE.HemisphereLight(0x8ecae6, 0x0a2e44, 1.35);
-    scene.add(hemiLight);
-
     const sunDirLight = new THREE.DirectionalLight(0xfff5e4, 3.2);
+    sunDirLight.name = 'FieldMapSunLight';
     sunDirLight.position.set(60, 90, 40);
     sunDirLight.castShadow = true;
     sunDirLight.shadow.mapSize.width = 2048;
@@ -412,11 +666,132 @@
     sunDirLight.shadow.camera.bottom = -120;
     sunDirLight.shadow.bias = -0.0005;
     sunDirLight.shadow.normalBias = 0.02;
-    scene.add(sunDirLight);
-    scene.add(sunDirLight.target);
+
+    const hostLinkStatusEl = document.getElementById('host-link-status');
+
+    function attachControlsListeners() {
+      if (!standaloneControls) return;
+      standaloneControls.addEventListener('start', () => {
+        userTookCameraControl = true;
+        params.autoFly = false;
+      });
+    }
+
+    function mountFieldMapToTarget(targetScene, targetCam, isEmbeddedHost) {
+      if (fieldMapGroup.parent && fieldMapGroup.parent !== targetScene) {
+        fieldMapGroup.parent.remove(fieldMapGroup);
+      }
+      if (hemiLight.parent && hemiLight.parent !== targetScene) {
+        hemiLight.parent.remove(hemiLight);
+      }
+      if (sunDirLight.parent && sunDirLight.parent !== targetScene) {
+        sunDirLight.parent.remove(sunDirLight);
+      }
+      if (sunDirLight.target.parent && sunDirLight.target.parent !== targetScene) {
+        sunDirLight.target.parent.remove(sunDirLight.target);
+      }
+
+      if (!targetScene.children.includes(fieldMapGroup)) targetScene.add(fieldMapGroup);
+      if (!targetScene.children.includes(hemiLight)) targetScene.add(hemiLight);
+      if (!targetScene.children.includes(sunDirLight)) targetScene.add(sunDirLight);
+      if (!targetScene.children.includes(sunDirLight.target)) targetScene.add(sunDirLight.target);
+
+      activeTargetScene = targetScene;
+      activeCamera = targetCam || standaloneCamera;
+
+      if (isEmbeddedHost) {
+        document.body.classList.add('embedded-in-host');
+        if (standaloneRenderer.domElement.parentElement) {
+          standaloneRenderer.domElement.parentElement.removeChild(standaloneRenderer.domElement);
+        }
+        if (standaloneControls) {
+          standaloneControls.dispose();
+          standaloneControls = null;
+        }
+        if (hostLinkStatusEl) {
+          hostLinkStatusEl.textContent = '| 🔗 URLエンジンへ直接描画中（カメラ切替尊重）';
+        }
+      } else {
+        document.body.classList.remove('embedded-in-host');
+        if (!standaloneRenderer.domElement.parentElement) {
+          document.body.appendChild(standaloneRenderer.domElement);
+        }
+        if (!standaloneControls) {
+          standaloneControls = new OrbitControls(standaloneCamera, standaloneRenderer.domElement);
+          standaloneControls.enableDamping = true;
+          standaloneControls.dampingFactor = 0.05;
+          standaloneControls.maxPolarAngle = Math.PI * 0.98;
+          standaloneControls.minPolarAngle = 0.02;
+          standaloneControls.minDistance = 1.0;
+          standaloneControls.maxDistance = 600.0;
+          standaloneControls.target.set(params.targetX, params.targetY, params.targetZ);
+          standaloneControls.update();
+          attachControlsListeners();
+        }
+        if (hostLinkStatusEl) {
+          hostLinkStatusEl.textContent = '| 🗺️ フィールドマップ単体モード';
+        }
+      }
+    }
+
+    mountFieldMapToTarget(activeTargetScene, activeCamera, Boolean(hostCtx?.hostScene));
+
+    function applyEngineSettingsFromParams() {
+      // 外部カメラまたはユーザーがカメラ操作・切り替えを行っている時はFOVやカメラを固定・奪わない
+      if (activeCamera && activeCamera.isPerspectiveCamera && !hostCtx?.hostCamera && !userTookCameraControl) {
+        activeCamera.fov = THREE.MathUtils.clamp(params.engineFov, 20, 120);
+        activeCamera.updateProjectionMatrix();
+      }
+
+      const targetR = hostCtx?.hostRenderer || standaloneRenderer;
+      if (targetR) {
+        if (!hostCtx?.hostRenderer) {
+          targetR.setPixelRatio(Math.min(window.devicePixelRatio, Math.max(0.25, params.engineDpr)));
+          targetR.setSize(window.innerWidth, window.innerHeight);
+        }
+        const toneMapDict = {
+          none: THREE.NoToneMapping,
+          linear: THREE.LinearToneMapping,
+          reinhard: THREE.ReinhardToneMapping,
+          cineon: THREE.CineonToneMapping,
+          aces: THREE.ACESFilmicToneMapping,
+          agx: THREE.AgXToneMapping || THREE.ACESFilmicToneMapping
+        };
+        targetR.toneMapping = toneMapDict[params.engineToneMapping] ?? THREE.ACESFilmicToneMapping;
+        targetR.toneMappingExposure = Math.max(0.05, params.engineExposure);
+      }
+
+      if (standaloneControls) {
+        standaloneControls.enabled = true;
+        standaloneControls.enableRotate = params.engineEnableRotate !== false;
+        standaloneControls.enablePan = params.engineEnablePan !== false;
+        standaloneControls.enableZoom = params.engineEnableZoom !== false;
+      }
+    }
+
+    // URLカメラは「初回適用時」または「allowUrlCameraOverride が明示的に true の時」のみ反映し、
+    // URL使用側のカメラ切り替えやユーザー操作を絶対に固定・無効化しない
+    function applyCameraFromParams(forceOverride = false) {
+      if (hostCtx?.hostCamera) return;
+      if (!forceOverride && (hasAppliedInitialUrlCamera || userTookCameraControl) && !params.allowUrlCameraOverride) {
+        return;
+      }
+      standaloneCamera.position.set(params.camX, params.camY, params.camZ);
+      if (standaloneControls) {
+        standaloneControls.target.set(params.targetX, params.targetY, params.targetZ);
+        standaloneCamera.lookAt(standaloneControls.target);
+        standaloneControls.update();
+      } else {
+        standaloneCamera.lookAt(params.targetX, params.targetY, params.targetZ);
+      }
+      hasAppliedInitialUrlCamera = true;
+    }
+
+    applyEngineSettingsFromParams();
+    applyCameraFromParams(true);
 
     // ==========================================
-    // 3. 滑らかな3Dノイズボリュームテクスチャ（64x64x64）
+    // 4. 滑らかな3Dノイズボリュームテクスチャ（64x64x64）
     // ==========================================
     function createSmoothNoise3DTexture(size = 64) {
       const data = new Uint8Array(size * size * size);
@@ -438,7 +813,7 @@
     const noise3DTex = createSmoothNoise3DTexture(64);
 
     // ==========================================
-    // 4. ユニフォーム定義＆24時間天体軌道計算（太陽＆月）
+    // 5. ユニフォーム定義＆24時間天体軌道計算（太陽＆月）
     // ==========================================
     const MAX_WAKE_POINTS = 48;
     const wakePointsArray = Array.from({ length: MAX_WAKE_POINTS }, () => new THREE.Vector4(0, 0, -9999, 0));
@@ -520,7 +895,8 @@
 
       const dayFactor = THREE.MathUtils.smoothstep(sunY, -0.06, 0.25);
       const moonFactor = THREE.MathUtils.smoothstep(moonY, -0.05, 0.25) * (1.0 - dayFactor);
-      sunDirLight.target.position.copy(controls.target);
+      const focusTarget = standaloneControls ? standaloneControls.target : new THREE.Vector3(0, 0, 0);
+      sunDirLight.target.position.copy(focusTarget);
       sunDirLight.target.updateMatrixWorld();
 
       if (sunY > -0.06) {
@@ -529,7 +905,7 @@
           clampedSunDir.y = 0.02;
           clampedSunDir.normalize();
         }
-        sunDirLight.position.copy(controls.target).addScaledVector(clampedSunDir, 220);
+        sunDirLight.position.copy(focusTarget).addScaledVector(clampedSunDir, 220);
         sunDirLight.intensity = 0.25 + dayFactor * 3.4;
 
         const sunElev = Math.max(sunY, 0.0);
@@ -546,7 +922,7 @@
           clampedMoonDir.y = 0.03;
           clampedMoonDir.normalize();
         }
-        sunDirLight.position.copy(controls.target).addScaledVector(clampedMoonDir, 220);
+        sunDirLight.position.copy(focusTarget).addScaledVector(clampedMoonDir, 220);
         sunDirLight.intensity = 0.15 + moonFactor * 0.85 * (0.35 + 0.65 * params.moonPhase);
         sunDirLight.color.setHex(0x88b4f8);
         hemiLight.color.setHex(0x1b2d4f);
@@ -561,7 +937,7 @@
     updateCelestialBodies();
 
     // ==========================================
-    // 5. 共通GLSL（物理大気・星空・月・積雲・フォトリアル水中ボリューム＆放射光条）
+    // 6. 共通GLSL（物理大気・星空・月・積雲・フォトリアル水中ボリューム＆放射光条）
     // ==========================================
     const commonGLSL = /* glsl */ `
       uniform sampler3D uNoise3D;
@@ -925,7 +1301,7 @@
     `;
 
     // ==========================================
-    // 6. 2Dパノラマスカイバッファ（環境反射＆IBL専用）
+    // 7. 2Dパノラマスカイバッファ（環境反射＆IBL専用）
     // ==========================================
     const skyPanoRT = new THREE.WebGLRenderTarget(512, 256, {
       format: THREE.RGBAFormat,
@@ -995,10 +1371,12 @@
     });
     panoScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), panoMat));
     uniforms.uSkyPanoMap.value = skyPanoRT.texture;
-    scene.environment = skyPanoRT.texture;
+    if (!activeTargetScene.environment) {
+      activeTargetScene.environment = skyPanoRT.texture;
+    }
 
     // ==========================================
-    // 7. カメラ追従スカイドーム
+    // 8. カメラ追従スカイドーム
     // ==========================================
     const skyGeo = new THREE.SphereGeometry(2800, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
@@ -1074,12 +1452,13 @@
       `
     });
     const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    skyMesh.name = 'FieldMapSkyDome';
     skyMesh.renderOrder = -1000;
     skyMesh.frustumCulled = false;
-    scene.add(skyMesh);
+    fieldMapGroup.add(skyMesh);
 
     // ==========================================
-    // 8. 非規則オーシャン＆波の衝突・航海航跡・水面裏スネル窓シェーダー
+    // 9. 非規則オーシャン＆波の衝突・航海航跡・水面裏スネル窓シェーダー
     // ==========================================
     function createOceanGeometry(size = 2400, segments = 240) {
       const geo = new THREE.PlaneGeometry(size, size, segments, segments);
@@ -1536,15 +1915,18 @@
     });
 
     const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    scene.add(oceanMesh);
+    oceanMesh.name = 'FieldMapOceanSurface';
+    oceanMesh.userData.isFieldMapTerrain = true;
+    fieldMapGroup.add(oceanMesh);
 
     // ==========================================
-    // 9. 3Dモデル配置・波浮力＆傾斜・旗物理
+    // 10. 3Dモデル配置・波浮力＆傾斜・旗物理（既存ギミックと共存）
     // ==========================================
     const registeredFlagMeshes = [];
     const gltfLoader = new GLTFLoader();
     const objLoader = new OBJLoader();
     let currentExternalModel = null;
+    let isLoadingModelUrl = '';
 
     function isFlagObjectName(obj) {
       let cur = obj;
@@ -1581,7 +1963,7 @@
     }
 
     function scanSceneForFlagMeshes() {
-      scene.traverse((obj) => {
+      fieldMapGroup.traverse((obj) => {
         if (obj.isMesh && isFlagObjectName(obj)) {
           registerFlagMesh(obj);
         }
@@ -1648,6 +2030,7 @@
 
     window.add3DModelToScene = function(modelRoot, options = {}) {
       if (!modelRoot) return null;
+      modelRoot.userData.isFieldMapModel = true;
       if (options.replacePrevious && currentExternalModel) {
         loadedModelsGroup.remove(currentExternalModel);
         const idx = buoyantBodies.findIndex(b => b.obj === currentExternalModel);
@@ -1694,6 +2077,41 @@
       return modelRoot;
     };
 
+    async function load3DModelFromUrl(url, options = { replacePrevious: true, autoFitToWorld: true }) {
+      if (!url) return null;
+      const cleanUrl = url.trim();
+      if (isLoadingModelUrl === cleanUrl) return null;
+      isLoadingModelUrl = cleanUrl;
+      const lower = cleanUrl.split('?')[0].split('#')[0].toLowerCase();
+
+      return new Promise((resolve, reject) => {
+        const onLoaded = (rootObj) => {
+          isLoadingModelUrl = '';
+          const placed = window.add3DModelToScene(rootObj, options);
+          showToastMessage('🗺️ 3Dモデルをフィールドマップに配置');
+          window.parent?.postMessage({ type: 'FIELD_MAP_MODEL_LOADED', url: cleanUrl }, '*');
+          resolve(placed);
+        };
+
+        const onError = (err) => {
+          isLoadingModelUrl = '';
+          console.error('3D Model load error:', err);
+          showToastMessage('⚠️ 3Dモデルの読み込みに失敗しました');
+          reject(err);
+        };
+
+        if (lower.endsWith('.obj')) {
+          objLoader.load(cleanUrl, onLoaded, undefined, onError);
+        } else {
+          gltfLoader.load(cleanUrl, (gltf) => onLoaded(gltf.scene || gltf.scenes[0]), undefined, onError);
+        }
+      });
+    }
+
+    if (params.modelUrl) {
+      load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
+    }
+
     const dropOverlay = document.getElementById('drop-zone-overlay');
     window.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -1712,16 +2130,265 @@
       if (nameLower.endsWith('.obj')) {
         objLoader.load(blobUrl, (obj) => {
           window.add3DModelToScene(obj, { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌊 「${file.name}」を配置しました`);
+          showToastMessage(`🗺️ 「${file.name}」を配置`);
         });
       } else {
         gltfLoader.load(blobUrl, (gltf) => {
           window.add3DModelToScene(gltf.scene || gltf.scenes[0], { replacePrevious: true, autoFitToWorld: true });
-          showToastMessage(`🌊 「${file.name}」を配置しました`);
+          showToastMessage(`🗺️ 「${file.name}」を配置`);
         });
       }
     });
 
+    function applyExternalStatePatch(data, applyCam = false) {
+      if (!data || typeof data !== 'object') return;
+      isApplyingFromURL = true;
+
+      const prevModelUrl = params.modelUrl;
+      let transformChanged = false;
+      let engineChanged = false;
+
+      if (typeof data.model === 'string') params.modelUrl = data.model;
+      else if (typeof data.modelUrl === 'string') params.modelUrl = data.modelUrl;
+
+      if (typeof data.scale === 'number') { params.modelScale = data.scale; transformChanged = true; }
+      if (typeof data.mscale === 'number') { params.modelScale = data.mscale; transformChanged = true; }
+      if (typeof data.x === 'number') { params.modelX = data.x; transformChanged = true; }
+      if (typeof data.mx === 'number') { params.modelX = data.mx; transformChanged = true; }
+      if (typeof data.y === 'number') { params.modelY = data.y; transformChanged = true; }
+      if (typeof data.my === 'number') { params.modelY = data.my; transformChanged = true; }
+      if (typeof data.z === 'number') { params.modelZ = data.z; transformChanged = true; }
+      if (typeof data.mz === 'number') { params.modelZ = data.mz; transformChanged = true; }
+      if (typeof data.rotY === 'number') { params.modelRotY = data.rotY; transformChanged = true; }
+      if (typeof data.mrot === 'number') { params.modelRotY = data.mrot; transformChanged = true; }
+
+      if (typeof data.autoWaveContact === 'boolean') params.autoWaveContact = data.autoWaveContact;
+      if (typeof data.sway === 'number') params.buoyancySway = data.sway;
+      if (typeof data.draft === 'number') params.buoyancyDraft = data.draft;
+
+      if (typeof data.timeOfDay === 'number') params.timeOfDay = data.timeOfDay;
+      if (typeof data.time === 'number') params.timeOfDay = data.time;
+      if (typeof data.sunAzimuth === 'number') params.sunAzimuth = data.sunAzimuth;
+      if (typeof data.az === 'number') params.sunAzimuth = data.az;
+      if (typeof data.windSpeed === 'number') params.windSpeed = clampWindSpeed(data.windSpeed);
+      if (typeof data.wind === 'number') params.windSpeed = clampWindSpeed(data.wind);
+      if (typeof data.windDirection === 'number') params.windDirection = data.windDirection;
+      if (typeof data.wdir === 'number') params.windDirection = data.wdir;
+      if (typeof data.waveHeight === 'number') params.waveHeight = data.waveHeight;
+      if (typeof data.wave === 'number') params.waveHeight = data.wave;
+      if (typeof data.choppiness === 'number') params.choppiness = data.choppiness;
+      if (typeof data.chop === 'number') params.choppiness = data.chop;
+      if (typeof data.collisionFoam === 'number') params.collisionFoam = data.collisionFoam;
+      if (typeof data.foam === 'number') params.collisionFoam = data.foam;
+      if (typeof data.waterClarity === 'number') params.waterClarity = data.waterClarity;
+      if (typeof data.clarity === 'number') params.waterClarity = data.clarity;
+      if (typeof data.cloudCoverage === 'number') params.cloudCoverage = data.cloudCoverage;
+      if (typeof data.cloud === 'number') params.cloudCoverage = data.cloud;
+      if (typeof data.atmosphereDensity === 'number') params.atmosphereDensity = data.atmosphereDensity;
+      if (typeof data.atmo === 'number') params.atmosphereDensity = data.atmo;
+
+      if (typeof data.cx === 'number') params.camX = data.cx;
+      if (typeof data.cy === 'number') params.camY = data.cy;
+      if (typeof data.cz === 'number') params.camZ = data.cz;
+      if (typeof data.tx === 'number') params.targetX = data.tx;
+      if (typeof data.ty === 'number') params.targetY = data.ty;
+      if (typeof data.tz === 'number') params.targetZ = data.tz;
+
+      if (typeof data.fov === 'number') { params.engineFov = data.fov; engineChanged = true; }
+      if (typeof data.exp === 'number') { params.engineExposure = data.exp; engineChanged = true; }
+      if (typeof data.dpr === 'number') { params.engineDpr = data.dpr; engineChanged = true; }
+
+      syncAllUniformsFromParams();
+      if (engineChanged) applyEngineSettingsFromParams();
+      if (applyCam) applyCameraFromParams(true);
+
+      if (params.modelUrl && params.modelUrl !== prevModelUrl) {
+        load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: data.autoFit !== false }).catch(() => {});
+      } else if (transformChanged) {
+        applyTransformToLoadedModel(currentExternalModel);
+      }
+
+      const renderDriver = hostCtx?.hostRenderer || standaloneRenderer;
+      if (renderDriver) {
+        const prevTarget = renderDriver.getRenderTarget();
+        renderDriver.setRenderTarget(skyPanoRT);
+        renderDriver.render(panoScene, panoCamera);
+        renderDriver.setRenderTarget(prevTarget);
+      }
+
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
+      isApplyingFromURL = false;
+    }
+
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'LOAD_3D_MODEL' && data.url) {
+        applyExternalStatePatch({ ...data, model: data.url }, false);
+      } else if (
+        data.type === 'FIELD_MAP_SYNC' ||
+        data.type === 'WORLD_MAP_SYNC' ||
+        data.type === 'URL_STATE_UPDATE' ||
+        data.type === 'GIMMICK_STATE' ||
+        data.type === 'SET_WORLD_STATE'
+      ) {
+        applyExternalStatePatch(data.payload || data, Boolean(data.applyCamera));
+      } else if (data.type === 'QUERY_FIELD_MAP_CAPABILITIES' || data.type === 'QUERY_WORLD_MAP_CAPABILITIES') {
+        event.source?.postMessage({
+          type: 'FIELD_MAP_CAPABILITIES',
+          role: 'field-map',
+          nonDestructiveUrl: true,
+          respectsCameraSwitching: true,
+          isBackgroundOnly: false,
+          blocksUrlControls: false,
+          instantUrlSync: true,
+          supports3DModelLoading: true,
+          autoWaveContactBuoyancy: true,
+          supportedFormats: ['glb', 'gltf', 'obj'],
+          api: ['mountToHost(scene, camera, renderer)', 'renderIntoHost(renderer, scene, camera, elapsed, dt)', 'loadModel(url)', 'addModel(object3D)', 'getWaveHeight(x, z)', 'syncState(patch, applyCam)']
+        }, '*');
+      }
+    });
+
+    try {
+      window.parent?.postMessage({
+        type: 'FIELD_MAP_READY',
+        role: 'field-map',
+        nonDestructiveUrl: true,
+        respectsCameraSwitching: true,
+        isBackgroundOnly: false,
+        blocksUrlControls: false,
+        instantUrlSync: true,
+        supports3DModelLoading: true,
+        autoWaveContactBuoyancy: true
+      }, '*');
+    } catch (_) {}
+
+    function stepSimulation(elapsed, dt, camObj) {
+      uniforms.uTime.value = elapsed;
+
+      if (params.dayNightCycle) {
+        params.timeOfDay = (params.timeOfDay + dt * params.cycleSpeed) % 24.0;
+        updateCelestialBodies();
+      }
+
+      if (params.autoFly && !hostCtx?.hostCamera && standaloneControls && !userTookCameraControl) {
+        const radius = 46;
+        const angle = elapsed * 0.14;
+        standaloneCamera.position.x = Math.sin(angle) * radius;
+        standaloneCamera.position.z = Math.cos(angle) * radius;
+        standaloneCamera.position.y = 7.5 + Math.sin(elapsed * 0.35) * 3.0;
+        standaloneControls.target.set(0, 2.2, 0);
+      }
+
+      if (standaloneControls && !hostCtx?.hostCamera) {
+        standaloneControls.update();
+      }
+
+      const activeCam = camObj || activeCamera;
+      if (activeCam) {
+        skyMesh.position.copy(activeCam.position);
+      }
+      updateCelestialBodies();
+
+      updateBuoyancyAndWaveContact(elapsed, dt);
+      updateFlagMeshes(elapsed);
+
+      if (activeCam) {
+        const waveYAtCam = getExactWaveHeight(activeCam.position.x, activeCam.position.z, elapsed);
+        const depth = waveYAtCam - activeCam.position.y;
+        const isUnderwater = depth > 0.0;
+        const submergeBlend = THREE.MathUtils.smoothstep(depth, -0.35, 0.45);
+
+        uniforms.uIsUnderwater.value = isUnderwater ? 1.0 : 0.0;
+        uniforms.uSubmergeBlend.value = submergeBlend;
+        uniforms.uCameraDepth.value = Math.max(depth, 0.0);
+
+        oceanAudio.update(dt, isUnderwater);
+
+        marineSnow.position.x = activeCam.position.x;
+        marineSnow.position.z = activeCam.position.z;
+      }
+    }
+
+    function renderSkyPanoramaIfNeeded(rendererInstance, frameNum) {
+      if (!rendererInstance) return;
+      if (frameNum % Math.max(1, params.enginePanoInterval) === 0) {
+        const prevTarget = rendererInstance.getRenderTarget();
+        rendererInstance.setRenderTarget(skyPanoRT);
+        rendererInstance.render(panoScene, panoCamera);
+        rendererInstance.setRenderTarget(prevTarget);
+      }
+    }
+
+    const hostBridgeApi = {
+      role: 'field-map',
+      nonDestructiveUrl: true,
+      respectsCameraSwitching: true,
+      isBackgroundOnly: false,
+      blocksUrlControls: false,
+      instantUrlSync: true,
+      fieldMapGroup,
+      loadedModelsGroup,
+      uniforms,
+      params,
+      getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
+      addModel: window.add3DModelToScene,
+      loadModel: load3DModelFromUrl,
+      syncState: (patch, applyCam = false) => applyExternalStatePatch(patch, applyCam),
+      setCamera: (camObj) => {
+        if (!camObj || !camObj.isCamera) return;
+        userTookCameraControl = true;
+        params.autoFly = false;
+        activeCamera = camObj;
+        if (hostCtx) hostCtx.hostCamera = camObj;
+        if (standaloneControls && camObj === standaloneCamera) {
+          standaloneControls.object = camObj;
+          standaloneControls.update();
+        }
+      },
+      mountToHost: (hostScene, hostCam, hostRenderer) => {
+        hostCtx = {
+          ...(hostCtx || {}),
+          hostScene: hostScene || hostCtx?.hostScene || null,
+          hostCamera: hostCam || hostCtx?.hostCamera || null,
+          hostRenderer: hostRenderer || hostCtx?.hostRenderer || null
+        };
+        if (hostScene) {
+          mountFieldMapToTarget(hostScene, hostCam || activeCamera, true);
+          if (!hostScene.environment) {
+            hostScene.environment = skyPanoRT.texture;
+          }
+        }
+      },
+      renderIntoHost: (hostRenderer, hostScene, hostCam, elapsedSec, deltaSec) => {
+        if (hostScene && hostScene !== activeTargetScene) {
+          mountFieldMapToTarget(hostScene, hostCam || activeCamera, true);
+          if (!hostScene.environment) {
+            hostScene.environment = skyPanoRT.texture;
+          }
+        }
+        const camToUse = hostCam || hostCtx?.hostCamera || activeCamera;
+        stepSimulation(elapsedSec ?? uniforms.uTime.value, deltaSec ?? 0.016, camToUse);
+        renderSkyPanoramaIfNeeded(hostRenderer || hostCtx?.hostRenderer || standaloneRenderer, frameCount++);
+        if (hostRenderer && hostScene && camToUse) {
+          hostRenderer.render(hostScene, camToUse);
+        }
+      }
+    };
+
+    window.OceanWorldEngine = hostBridgeApi;
+    window.FieldMapEngine = hostBridgeApi;
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.OceanWorldEngine = hostBridgeApi;
+        window.parent.FieldMapEngine = hostBridgeApi;
+      }
+    } catch (_) {}
+
+    // ==========================================
+    // 非振動・波浮力＆傾斜
+    // ==========================================
     function updateBuoyancyAndWaveContact(elapsed, dt) {
       for (let i = 0; i < loadedModelsGroup.children.length; i++) {
         const child = loadedModelsGroup.children[i];
@@ -1884,7 +2551,7 @@
     }
 
     // ==========================================
-    // 10. 水中マリンスノー＆気泡パーティクル
+    // 11. 水中マリンスノー＆気泡パーティクル
     // ==========================================
     const particleCount = 1600;
     const particleGeo = new THREE.BufferGeometry();
@@ -1954,10 +2621,11 @@
     });
 
     const marineSnow = new THREE.Points(particleGeo, particleMat);
-    scene.add(marineSnow);
+    marineSnow.name = 'FieldMapUnderwaterBubbles';
+    fieldMapGroup.add(marineSnow);
 
     // ==========================================
-    // 11. CPU側 波高サンプリング
+    // 12. CPU側 波高サンプリング
     // ==========================================
     function getBaseWaveHeight(x, z, time) {
       const effWind = clampWindSpeed(params.windSpeed);
@@ -2013,169 +2681,236 @@
     }
 
     // ==========================================
-    // 12. 自動FPS最適化＆画質プリセット
+    // 13. 自動FPS最適化＆画質プリセット
     // ==========================================
     let currentTier = 'Medium';
 
     function setRenderTier(tier) {
       currentTier = tier;
       if (tier === 'Low') {
-        renderer.setPixelRatio(1.0);
+        if (!hostCtx?.hostRenderer) standaloneRenderer.setPixelRatio(1.0);
         uniforms.uCloudSteps.value = 16;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 170);
       } else if (tier === 'Medium') {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        if (!hostCtx?.hostRenderer) standaloneRenderer.setPixelRatio(Math.min(window.devicePixelRatio, params.engineDpr));
         uniforms.uCloudSteps.value = 24;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 230);
       } else {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.0));
+        if (!hostCtx?.hostRenderer) standaloneRenderer.setPixelRatio(Math.min(window.devicePixelRatio, Math.max(params.engineDpr, 1.8)));
         uniforms.uCloudSteps.value = 30;
         oceanMesh.geometry.dispose();
         oceanMesh.geometry = createOceanGeometry(2400, 320);
       }
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      if (!hostCtx?.hostRenderer) standaloneRenderer.setSize(window.innerWidth, window.innerHeight);
     }
 
-    setRenderTier('Medium');
+    setRenderTier(params.quality === 'Auto' ? 'Medium' : params.quality);
 
     // ==========================================
-    // 13. UI コントロール（このビューア空間内の操作・ギミック用）
+    // 14. UI コントロール＆非破壊同期
     // ==========================================
-    const gui = new GUI({ title: 'Ocean Field Controls' });
+    const gui = new GUI({ title: 'Field Map Engine' });
 
-    function setUiVisibility(hidden) {
+    function setUiVisibility(hidden, explicitUserAction = false) {
       params.uiHidden = hidden;
       gui.domElement.style.display = hidden ? 'none' : 'block';
       audioBadge.style.display = hidden ? 'none' : 'block';
       document.getElementById('ui-overlay').style.opacity = hidden ? '0' : '1';
       document.getElementById('show-ui-btn').style.display = hidden ? 'block' : 'none';
+      syncStateToURL(true, explicitUserAction);
     }
 
-    const actions = {
-      hideUi: () => setUiVisibility(true),
+    const shareActions = {
+      copyUrl: () => {
+        syncStateToURL(true, true);
+        const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${buildStateHashString()}`;
+        navigator.clipboard?.writeText(fullUrl).then(() => {
+          showToastMessage('フィールドマップURLをクリップボードにコピーしました！');
+        });
+      },
+      hideUi: () => setUiVisibility(true, true),
       rescanFlags: () => scanSceneForFlagMeshes(),
+      loadModelNow: () => {
+        if (params.modelUrl) {
+          isLoadingModelUrl = '';
+          load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: true });
+        }
+      },
       clearModel: () => {
         while (loadedModelsGroup.children.length > 0) {
           loadedModelsGroup.remove(loadedModelsGroup.children[0]);
         }
         buoyantBodies.length = 0;
         currentExternalModel = null;
-        showToastMessage('配置モデルをクリアしました');
+        params.modelUrl = '';
+        gui.controllersRecursive().forEach(c => c.updateDisplay());
+        syncStateToURL(true, true);
       }
     };
 
-    document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false));
+    document.getElementById('show-ui-btn').addEventListener('click', () => setUiVisibility(false, true));
 
-    gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
-      const p = scenePresets[name];
-      if (!p) return;
-      Object.assign(params, p);
+    function syncAllUniformsFromParams() {
       updateCelestialBodies();
       updateWindUniforms();
       uniforms.uAtmoDensity.value = params.atmosphereDensity;
       uniforms.uCloudCoverage.value = params.cloudCoverage;
       uniforms.uCloudDensity.value = params.cloudDensity;
       uniforms.uCloudSpeed.value = params.cloudSpeed;
+      uniforms.uWindSpeed.value = params.windSpeed;
       uniforms.uWaveHeight.value = params.waveHeight;
       uniforms.uChoppiness.value = params.choppiness;
       uniforms.uCollisionFoam.value = params.collisionFoam;
       uniforms.uWaterClarity.value = params.waterClarity;
+      uniforms.uGodRays.value = params.godRaysIntensity;
+      uniforms.uWakeStrength.value = params.wakeStrength;
+      uniforms.uWakePersistence.value = params.wakePersistence;
+    }
+
+    gui.add(params, 'preset', Object.keys(scenePresets)).name('絶景プリセット').onChange((name) => {
+      const p = scenePresets[name];
+      if (!p) return;
+      Object.assign(params, p);
+      syncAllUniformsFromParams();
       gui.controllersRecursive().forEach(c => c.updateDisplay());
+      syncStateToURL(true, true);
     });
 
     gui.add(params, 'quality', ['Auto', 'Low', 'Medium', 'High']).name('画質・軽さ設定').onChange((q) => {
       if (q !== 'Auto') setRenderTier(q);
+      syncStateToURL(true, true);
     });
 
-    gui.add(params, 'autoFly').name('🚁 自動ドローン飛行');
-    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム');
-    gui.add(actions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
+    gui.add(params, 'allowUrlCameraOverride').name('🔒 URLカメラ強制固定').onChange((v) => {
+      if (v) applyCameraFromParams(true);
+      syncStateToURL(true, true);
+    });
+    gui.add(params, 'autoFly').name('🚁 自動ドローン飛行').onChange(() => syncStateToURL(true, true));
+    gui.add(params, 'soundVolume', 0.0, 1.0, 0.05).name('🔊 波の音ボリューム').onChange(() => syncStateToURL(false, true));
+    gui.add(shareActions, 'copyUrl').name('🔗 フィールドマップURLをコピー');
+    gui.add(shareActions, 'hideUi').name('🎥 撮影モード (UI全非表示)');
 
-    const modelFolder = gui.addFolder('⛵ 3D Model & Wave Buoyancy');
-    modelFolder.add(params, 'autoWaveContact').name('波接触で自動的に揺れる');
-    modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('船体揺れの強さ');
-    modelFolder.add(params, 'buoyancyDraft', -2.0, 2.0, 0.05).name('喫水（沈み込み深さ）');
-    modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => applyTransformToLoadedModel(currentExternalModel));
-    modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => applyTransformToLoadedModel(currentExternalModel));
-    modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => applyTransformToLoadedModel(currentExternalModel));
-    modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => applyTransformToLoadedModel(currentExternalModel));
-    modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => applyTransformToLoadedModel(currentExternalModel));
-    modelFolder.add(actions, 'clearModel').name('配置モデルをクリア');
+    const modelFolder = gui.addFolder('🗺️ 3D Model & Wave Buoyancy');
+    modelFolder.add(params, 'modelUrl').name('3DモデルURL (.glb/.gltf)');
+    modelFolder.add(shareActions, 'loadModelNow').name('📥 フィールドに読み込み・配置');
+    modelFolder.add(params, 'autoWaveContact').name('⛵ 波接触で自動的に揺れる').onChange(() => syncStateToURL(true, true));
+    modelFolder.add(params, 'buoyancySway', 0.0, 2.5, 0.05).name('🌊 船体揺れの強さ').onChange(() => syncStateToURL(false, true));
+    modelFolder.add(params, 'buoyancyDraft', -2.0, 2.0, 0.05).name('⚓ 喫水（沈み込み深さ）').onChange(() => syncStateToURL(false, true));
+    modelFolder.add(params, 'modelScale', 0.05, 20.0, 0.05).name('スケール').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelX', -150, 150, 0.5).name('空間 X座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelY', -20, 60, 0.25).name('空間 Y高さ (0で海面接触)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelZ', -150, 150, 0.5).name('空間 Z座標').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(params, 'modelRotY', 0, 360, 1).name('向き (度)').onChange(() => { applyTransformToLoadedModel(currentExternalModel); syncStateToURL(false, true); });
+    modelFolder.add(shareActions, 'clearModel').name('🗑️ 配置モデルをクリア');
 
-    const windFolder = gui.addFolder('🍃 Wind & Flag Physics');
-    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(updateWindUniforms);
-    windFolder.add(params, 'windDirection', 0, 360, 1).name('風向き (度)').onChange(updateWindUniforms);
-    windFolder.add(actions, 'rescanFlags').name('シーン内の「旗」を再検出');
+    const windFolder = gui.addFolder('Wind & Flag Physics');
+    windFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('🍃 風速').onChange(() => { updateWindUniforms(); syncStateToURL(false, true); });
+    windFolder.add(params, 'windDirection', 0, 360, 1).name('🧭 風向き (度)').onChange(() => { updateWindUniforms(); syncStateToURL(false, true); });
+    windFolder.add(shareActions, 'rescanFlags').name('🔍 シーン内の「旗」を再検出');
 
-    const wakeFolder = gui.addFolder('🌊 Voyage & Wake Trail');
-    wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('航跡の波変形・白波').onChange(v => uniforms.uWakeStrength.value = v);
-    wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('航跡の残りやすさ').onChange(v => uniforms.uWakePersistence.value = v);
+    const wakeFolder = gui.addFolder('Voyage & Wake Trail');
+    wakeFolder.add(params, 'wakeStrength', 0.0, 2.5, 0.05).name('🌊 航跡の波変形・白波').onChange(v => { uniforms.uWakeStrength.value = v; syncStateToURL(false, true); });
+    wakeFolder.add(params, 'wakePersistence', 0.2, 2.5, 0.05).name('⏳ 航跡の残りやすさ').onChange(v => { uniforms.uWakePersistence.value = v; syncStateToURL(false, true); });
 
-    const timeFolder = gui.addFolder('🕒 Day-Night Cycle & Celestial');
-    const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(updateCelestialBodies);
-    timeFolder.add(params, 'dayNightCycle').name('昼夜サイクル自動進行');
-    timeFolder.add(params, 'cycleSpeed', 0.05, 2.0, 0.05).name('サイクル進行速度');
-    timeFolder.add(params, 'sunAzimuth', 0, 360, 1).name('天体の方角').onChange(updateCelestialBodies);
-    timeFolder.add(params, 'moonPhase', 0.05, 1.0, 0.02).name('月の満ち欠け (月齢)').onChange(updateCelestialBodies);
-    timeFolder.add(params, 'starIntensity', 0.0, 2.5, 0.05).name('星空・天の川の輝き').onChange(updateCelestialBodies);
+    const timeFolder = gui.addFolder('Day-Night Cycle & Celestial');
+    const timeController = timeFolder.add(params, 'timeOfDay', 0.0, 24.0, 0.05).name('時刻 (0〜24時)').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'dayNightCycle').name('⏳ 昼夜サイクル自動進行').onChange(() => syncStateToURL(true, true));
+    timeFolder.add(params, 'cycleSpeed', 0.05, 2.0, 0.05).name('サイクル進行速度').onChange(() => syncStateToURL(false, true));
+    timeFolder.add(params, 'sunAzimuth', 0, 360, 1).name('天体の方角').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'moonPhase', 0.05, 1.0, 0.02).name('月の満ち欠け (月齢)').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
+    timeFolder.add(params, 'starIntensity', 0.0, 2.5, 0.05).name('星空・天の川の輝き').onChange(() => { updateCelestialBodies(); syncStateToURL(false, true); });
 
-    const envFolder = gui.addFolder('☁️ Atmosphere & Clouds');
-    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => uniforms.uAtmoDensity.value = v);
-    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => uniforms.uCloudCoverage.value = v);
-    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => uniforms.uCloudDensity.value = v);
-    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => uniforms.uCloudSpeed.value = v);
+    const envFolder = gui.addFolder('Atmosphere & Clouds');
+    envFolder.add(params, 'atmosphereDensity', 0.3, 2.0, 0.05).name('大気の厚み').onChange(v => { uniforms.uAtmoDensity.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudCoverage', 0.0, 1.0, 0.02).name('雲量').onChange(v => { uniforms.uCloudCoverage.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudDensity', 0.2, 2.5, 0.05).name('雲の濃さ').onChange(v => { uniforms.uCloudDensity.value = v; syncStateToURL(false, true); });
+    envFolder.add(params, 'cloudSpeed', 0.0, 4.0, 0.1).name('気流の速さ').onChange(v => { uniforms.uCloudSpeed.value = v; syncStateToURL(false, true); });
 
-    const waveFolder = gui.addFolder('🌊 Ocean & Wave Collision');
-    waveFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(updateWindUniforms);
-    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => uniforms.uWaveHeight.value = v);
-    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => uniforms.uChoppiness.value = v);
-    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => uniforms.uCollisionFoam.value = v);
-    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => uniforms.uWaterClarity.value = v);
+    const waveFolder = gui.addFolder('Ocean & Wave Collision');
+    waveFolder.add(params, 'windSpeed', MIN_WIND_SPEED, 2.5, 0.05).name('風速').onChange(v => { updateWindUniforms(); syncStateToURL(false, true); });
+    waveFolder.add(params, 'waveHeight', 0.1, 2.2, 0.05).name('波の高さ').onChange(v => { uniforms.uWaveHeight.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'choppiness', 0.2, 2.2, 0.05).name('波の尖り・衝突度').onChange(v => { uniforms.uChoppiness.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'collisionFoam', 0.0, 2.2, 0.05).name('衝突砕波（白波）').onChange(v => { uniforms.uCollisionFoam.value = v; syncStateToURL(false, true); });
+    waveFolder.add(params, 'waterClarity', 0.1, 1.5, 0.05).name('海水の透明度').onChange(v => { uniforms.uWaterClarity.value = v; syncStateToURL(false, true); });
 
-    const uwFolder = gui.addFolder('🤿 Underwater');
-    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.5, 0.05).name('水中光芒の強さ').onChange(v => uniforms.uGodRays.value = v);
+    const uwFolder = gui.addFolder('Underwater');
+    uwFolder.add(params, 'godRaysIntensity', 0.0, 2.5, 0.05).name('水中光芒の強さ').onChange(v => { uniforms.uGodRays.value = v; syncStateToURL(false, true); });
     uwFolder.add({ dive: () => {
+      if (hostCtx?.hostCamera) return;
+      userTookCameraControl = true;
       params.autoFly = false;
-      activeCamera.position.set(0, -4.5, 16);
-      if (activeCamera === camera) {
-        controls.target.set(0, -1.2, 0);
-        controls.update();
-      }
+      standaloneCamera.position.set(0, -4.5, 16);
+      standaloneControls?.target.set(0, -1.2, 0);
+      standaloneControls?.update();
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
     }}, 'dive').name('水中に潜る');
     uwFolder.add({ surface: () => {
+      if (hostCtx?.hostCamera) return;
+      userTookCameraControl = true;
       params.autoFly = false;
-      activeCamera.position.set(0, 11, 40);
-      if (activeCamera === camera) {
-        controls.target.set(0, 2.5, 0);
-        controls.update();
-      }
+      standaloneCamera.position.set(0, 11, 40);
+      standaloneControls?.target.set(0, 2.5, 0);
+      standaloneControls?.update();
+      gui.controllersRecursive().forEach(c => c.updateDisplay());
     }}, 'surface').name('海上に戻る');
 
-    // 同じ空間内で追加ロジック・カメラ切り替えから呼び出せるシンプルなローカルAPI
-    window.OceanFieldLocal = {
-      scene,
-      camera,
-      renderer,
-      controls,
-      setCamera: (nextCam) => {
-        if (nextCam && nextCam.isCamera) {
-          activeCamera = nextCam;
+    const engineFolder = gui.addFolder('Render Engine URL');
+    engineFolder.add(params, 'engineDpr', 0.5, 2.5, 0.05).name('解像度倍率上限 (dpr)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineToneMapping', ['aces', 'agx', 'cineon', 'reinhard', 'linear', 'none']).name('トーンマッピング (tm)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineExposure', 0.2, 2.5, 0.05).name('露光量 (exp)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineFov', 25, 105, 1).name('視野角 FOV (fov)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(false, true); });
+    engineFolder.add(params, 'enginePanoInterval', 1, 10, 1).name('反射更新間隔 (pano)').onChange(() => { syncStateToURL(false, true); });
+    engineFolder.add(params, 'engineEnableRotate').name('回転操作 (rotate)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineEnablePan').name('移動操作 (pan)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+    engineFolder.add(params, 'engineEnableZoom').name('ズーム操作 (zoom)').onChange(() => { applyEngineSettingsFromParams(); syncStateToURL(true, true); });
+
+    // URL変化時は「カメラをロック・上書きしない」形で非破壊に反映
+    function handleUrlStateChange() {
+      const prevModelUrl = params.modelUrl;
+      isApplyingFromURL = true;
+      const changed = parseStateFromURL(false);
+      if (changed) {
+        syncAllUniformsFromParams();
+        applyEngineSettingsFromParams();
+        if (params.allowUrlCameraOverride) {
+          applyCameraFromParams(true);
         }
-      },
-      getWaveHeight: (x, z, t = uniforms.uTime.value) => getExactWaveHeight(x, z, t),
-      addModel: window.add3DModelToScene,
-      rescanFlags: scanSceneForFlagMeshes
-    };
+        if (params.modelUrl && params.modelUrl !== prevModelUrl) {
+          load3DModelFromUrl(params.modelUrl, { replacePrevious: true, autoFitToWorld: false }).catch(() => {});
+        } else if (prevModelUrl) {
+          applyTransformToLoadedModel(currentExternalModel);
+        }
+        setUiVisibility(params.uiHidden, false);
+        gui.controllersRecursive().forEach(c => c.updateDisplay());
+        const renderDriver = hostCtx?.hostRenderer || standaloneRenderer;
+        if (renderDriver) {
+          const prevTarget = renderDriver.getRenderTarget();
+          renderDriver.setRenderTarget(skyPanoRT);
+          renderDriver.render(panoScene, panoCamera);
+          renderDriver.setRenderTarget(prevTarget);
+        }
+      }
+      isApplyingFromURL = false;
+    }
+
+    window.addEventListener('hashchange', () => handleUrlStateChange());
+    window.addEventListener('popstate', () => handleUrlStateChange());
+
+    if (params.uiHidden) setUiVisibility(true, false);
 
     // ==========================================
-    // 14. リサイズ対応＆メインループ
+    // 15. リサイズ対応＆メインループ（他ロジック・カメラ切替を尊重）
     // ==========================================
     window.addEventListener('resize', () => {
-      activeCamera.aspect = window.innerWidth / window.innerHeight;
-      activeCamera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      if (!hostCtx?.hostCamera) {
+        standaloneCamera.aspect = window.innerWidth / window.innerHeight;
+        standaloneCamera.updateProjectionMatrix();
+      }
+      if (!hostCtx?.hostRenderer) {
+        standaloneRenderer.setSize(window.innerWidth, window.innerHeight);
+      }
     });
 
     const clock = new THREE.Clock();
@@ -2188,58 +2923,35 @@
     function animate() {
       requestAnimationFrame(animate);
 
+      handleUrlStateChange();
+
+      const detected = detectHostEngineContext();
+      if (detected?.hostScene && (detected.hostScene !== activeTargetScene || !hostCtx?.hostScene)) {
+        hostCtx = detected;
+        mountFieldMapToTarget(detected.hostScene, detected.hostCamera || activeCamera, true);
+        if (!detected.hostScene.environment) {
+          detected.hostScene.environment = skyPanoRT.texture;
+        }
+      } else if (detected?.hostCamera && detected.hostCamera !== activeCamera) {
+        // URL使用側でカメラが切り替えられた場合、即座に新しいカメラへ追従（固定しない）
+        activeCamera = detected.hostCamera;
+        if (hostCtx) hostCtx.hostCamera = detected.hostCamera;
+      }
+
       const elapsed = clock.getElapsedTime();
       const dt = Math.min(elapsed - lastTime, 0.1);
       lastTime = elapsed;
-      uniforms.uTime.value = elapsed;
 
-      if (params.dayNightCycle) {
-        params.timeOfDay = (params.timeOfDay + dt * params.cycleSpeed) % 24.0;
-        updateCelestialBodies();
-        if (frameCount % 6 === 0) {
-          timeController.updateDisplay();
-        }
+      const camToUse = hostCtx?.hostCamera || activeCamera;
+      stepSimulation(elapsed, dt, camToUse);
+
+      if (params.dayNightCycle && frameCount % 6 === 0) {
+        timeController.updateDisplay();
       }
 
-      if (params.autoFly && activeCamera === camera) {
-        const radius = 46;
-        const angle = elapsed * 0.14;
-        camera.position.x = Math.sin(angle) * radius;
-        camera.position.z = Math.cos(angle) * radius;
-        camera.position.y = 7.5 + Math.sin(elapsed * 0.35) * 3.0;
-        controls.target.set(0, 2.2, 0);
-      }
+      const renderDriver = hostCtx?.hostRenderer || standaloneRenderer;
+      renderSkyPanoramaIfNeeded(renderDriver, frameCount++);
 
-      if (activeCamera === camera) {
-        controls.update();
-      }
-
-      skyMesh.position.copy(activeCamera.position);
-      updateCelestialBodies();
-
-      updateBuoyancyAndWaveContact(elapsed, dt);
-      updateFlagMeshes(elapsed);
-
-      const waveYAtCam = getExactWaveHeight(activeCamera.position.x, activeCamera.position.z, elapsed);
-      const depth = waveYAtCam - activeCamera.position.y;
-      const isUnderwater = depth > 0.0;
-      const submergeBlend = THREE.MathUtils.smoothstep(depth, -0.35, 0.45);
-
-      uniforms.uIsUnderwater.value = isUnderwater ? 1.0 : 0.0;
-      uniforms.uSubmergeBlend.value = submergeBlend;
-      uniforms.uCameraDepth.value = Math.max(depth, 0.0);
-
-      oceanAudio.update(dt, isUnderwater);
-
-      marineSnow.position.x = activeCamera.position.x;
-      marineSnow.position.z = activeCamera.position.z;
-
-      const prevTarget = renderer.getRenderTarget();
-      renderer.setRenderTarget(skyPanoRT);
-      renderer.render(panoScene, panoCamera);
-      renderer.setRenderTarget(prevTarget);
-
-      frameCount++;
       fpsFrames++;
       const now = performance.now();
       if (now - fpsLastTime >= 1000) {
@@ -2257,7 +2969,11 @@
         fpsLastTime = now;
       }
 
-      renderer.render(scene, activeCamera);
+      if (!hostCtx?.hostScene) {
+        standaloneRenderer.render(standaloneScene, standaloneCamera);
+      } else if (hostCtx?.hostRenderer && !hostCtx?.bridge?.managesRenderLoop) {
+        hostCtx.hostRenderer.render(hostCtx.hostScene, camToUse);
+      }
     }
 
     animate();
